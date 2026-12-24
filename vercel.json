@@ -1,5 +1,6 @@
 {
   "version": 2,
+  "outputDirectory": "client/dist",
   "rewrites": [
     { "source": "/api/game/:path*", "destination": "/api/game.js" },
     { "source": "/api/auth/:path*", "destination": "/api/auth.js" },
