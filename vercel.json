@@ -6,6 +6,7 @@
     { "src": "server/api/**/*.js", "use": "@vercel/node" }
   ],
   "routes": [
+    { "src": "/api/(.*)", "dest": "/server/api/$1", "methods": ["GET", "POST", "OPTIONS"] },
     { "src": "/(.*)", "dest": "/client/index.html" }
   ],
   "headers": [
