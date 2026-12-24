@@ -1,19 +1,14 @@
 {
   "version": 2,
-  "framework": null,
-  "build": {
-    "buildCommand": "cd client && npm install && npm run build",
-    "outputDirectory": "client/dist"
-  },
   "functions": {
     "api/**/*.js": {
-      "runtime": "nodejs18.x"
+      "runtime": "nodejs20.x"
     }
   },
-  "routes": [
-    { "src": "/api/(.*)", "methods": ["GET", "POST", "OPTIONS"] },
-    { "src": "/assets/(.*)", "dest": "/assets/$1" },
-    { "src": "/(.*)", "dest": "/index.html" }
+  "rewrites": [
+    { "source": "/api/game/:path*", "destination": "/api/game.js" },
+    { "source": "/api/auth/:path*", "destination": "/api/auth.js" },
+    { "source": "/((?!api/).*)", "destination": "/index.html" }
   ],
   "headers": [
     {
