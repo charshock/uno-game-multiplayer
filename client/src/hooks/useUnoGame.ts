@@ -7,6 +7,7 @@ import { colorToTailwind, valueLabel } from '../utils/cardUtils'
 import {
   createRoom as apiCreateRoom,
   joinRoom as apiJoinRoom,
+  startRoom as apiStartRoom,
   getGameState,
   advanceTurn,
   playCardApi,
@@ -109,12 +110,7 @@ export function useUnoGame(initialPlayers: Player[], myPlayerId?: string) {
     try {
       // Usar el endpoint server-side rooms/start para iniciar la partida.
       // Solo el creador puede iniciar, y el servidor valida el estado waiting.
-      const res = await fetch(`${process.env.NODE_ENV === "development" ? "http://localhost:3000" : ""}/api/rooms/start`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ roomId: room.roomId, playerId: myPlayerIdRef.current }),
-      })
-      const data = await res.json()
+      const data = await apiStartRoom(room.roomId, myPlayerIdRef.current)
       if (!data.ok) {
         setError(data.error || 'Error al iniciar la partida')
         return
@@ -122,7 +118,7 @@ export function useUnoGame(initialPlayers: Player[], myPlayerId?: string) {
       setRoom((prev) => ({ ...prev, status: 'playing', gameState: data.gameState, players: data.players || prev.players }))
       await fetchState()
     } catch (err: any) {
-      setError(err.message || 'Error al crear la sala')
+      setError(err.message || 'Error al iniciar la partida')
     }
   }, [room, fetchState])
 

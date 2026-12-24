@@ -1,7 +1,7 @@
 import React, { useState, useCallback } from 'react'
 import { useSearchParams, useNavigate } from 'react-router-dom'
 import { useUnoGame } from '../hooks/useUnoGame'
-import { GameBoard } from '../components/GameBoard'
+import { GameTable } from '../components/GameTable'
 import { LaughReaction } from '../components/LaughReaction'
 
 export default function Game() {
@@ -17,10 +17,15 @@ export default function Game() {
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null)
   const [showColorPicker, setShowColorPicker] = useState(false)
 
-  // Jugador inicial: solo yo. El servidor completa el resto al unirse.
-  const initialPlayers = [
-    { playerId: myPlayerId, username: name, isCreator: isHost, hand: [], hasUnoDeclared: false, reaction: 'none' },
-  ]
+  // Solo el jugador local; el servidor completa el resto al unirse.
+  const initialPlayer = {
+    playerId: myPlayerId,
+    username: name,
+    isCreator: isHost,
+    hand: [],
+    hasUnoDeclared: false,
+    reaction: 'none',
+  }
 
   const {
     room,
@@ -40,19 +45,42 @@ export default function Game() {
     isMyTurn,
     hasUnoButton,
     fetchState,
-  } = useUnoGame(initialPlayers, myPlayerId)
+  } = useUnoGame(initialPlayer)
 
   const gameState = room.gameState
   const me = room.players.find((p) => p.playerId === myPlayerId)
   const isMyTurnBool = isMyTurn(myPlayerId)
   const canPlay = isMyTurnBool && gameState && gameState.drawPenalty === 0
 
-  // Inicia la partida si es vs CPU o si el host la inicia (solo el creador, vía server-side)
+  // Inicia la partida si es vs CPU o si el host la inicia
   useEffect(() => {
     if (room.status === 'waiting' && (mode === 'cpu' || isHost)) {
       startGame()
     }
   }, [room.status, mode, isHost, startGame])
+
+  // Lógica de CPU simple: juega automáticamente cuando le toca
+  useEffect(() => {
+    if (gameState && gameState.currentPlayerId !== myPlayerId && room.status === 'playing') {
+      const timer = setTimeout(() => {
+        const rival = room.players.find((p) => p.playerId === gameState!.currentPlayerId)
+        if (!rival) return
+        const playableCard = rival.hand.find((c) =>
+          gameState!.topCard
+            ? c.color === gameState!.topCard.color ||
+              c.value === gameState!.topCard.value ||
+              c.color === 'wild'
+            : false
+        )
+        if (playableCard) {
+          playCard(gameState!.currentPlayerId, playableCard.id, playableCard.color === 'wild' ? 'red' : undefined)
+        } else {
+          drawCard(gameState!.currentPlayerId)
+        }
+      }, 1500)
+      return () => clearTimeout(timer)
+    }
+  }, [gameState, myPlayerId, room.status, playCard, drawCard])
 
   const handlePlayCard = useCallback(
     (cardId: string) => {
@@ -91,84 +119,66 @@ export default function Game() {
     declareUno(myPlayerId)
   }, [declareUno, myPlayerId])
 
+  const opponent = room.players.find((p) => p.playerId !== myPlayerId)
+  const activeColor = gameState?.topCard.color === 'wild' ? (gameState.topCard.color as string) : gameState?.topCard.color ?? null
+
   const playersWithHands = room.players.map((p) => ({
     ...p,
     hand: p.playerId === myPlayerId ? (me?.hand ?? []) : p.hand,
   }))
 
   return (
-    <div className="min-h-screen bg-slate-50 p-4">
-      <div className="max-w-5xl mx-auto">
-        <div className="flex justify-between items-start mb-6">
-          <div>
-            <h1 className="text-2xl font-bold text-slate-900">UNO — Sala {room.roomId}</h1>
-            <p className="text-slate-600 text-sm">{mode === 'cpu' ? 'vs CPU' : 'Multijugador'} &bull; {room.players.length} jugadores</p>
-          </div>
-          <div className="flex gap-2">
-            <button
-              onClick={() => navigate('/')}
-              className="rounded-lg bg-white border border-slate-300 px-4 py-2 text-slate-700 font-semibold hover:bg-slate-50"
-            >
-              Salir
-            </button>
-            {isHost && (
-              <button
-                onClick={nextTurn}
-                className="rounded-lg bg-indigo-600 px-4 py-2 text-white font-semibold hover:bg-indigo-700"
-                disabled={room.status !== 'playing'}
-              >
-                Avanzar turno
-              </button>
-            )}
-          </div>
-        </div>
-
-        {error && (
-          <div className="mb-4 rounded-lg bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-700">
-            {error}
-          </div>
-        )}
-
-        {room.status === 'waiting' && (
-          <div className="rounded-2xl bg-white shadow-sm border border-slate-200 p-8 text-center">
-            <p className="text-slate-600 mb-4">Esperando a iniciar la partida...</p>
+    <div className="min-h-[100dvh] bg-[#0A0D12]">
+      {room.status === 'waiting' && (
+        <div className="flex flex-col items-center justify-center p-4">
+          <div className="bg-[#121519] border border-[rgba(255,255,255,0.08)] rounded-[24px] p-6 text-center">
+            <h1 className="text-2xl font-black italic uppercase text-white mb-2">Uno Social</h1>
+            <p className="text-xs font-semibold tracking-widest text-[#6B7280] mb-4">
+              Esperando a iniciar la partida...
+            </p>
             <button
               onClick={startGame}
-              className="rounded-lg bg-indigo-600 px-6 py-3 text-white font-semibold hover:bg-indigo-700"
               disabled={room.players.length === 0}
+              className="w-full h-12 bg-[#3B82F6] rounded-12 font-black italic uppercase text-white disabled:opacity-40 disabled:cursor-not-allowed hover:filter-[brightness(1.1)] transition-all"
             >
               Iniciar juego
             </button>
           </div>
-        )}
+        </div>
+      )}
 
-        {room.status === 'playing' && (
-          <GameBoard
-            players={playersWithHands}
-            currentPlayerId={gameState?.currentPlayerId ?? null}
-            topCard={gameState?.topCard ?? { id: 'top-1', color: 'red', value: '0', ownerId: null }}
-            deckCount={gameState?.deck.length ?? 0}
-            discardCount={gameState?.discardPile.length ?? 0}
-            onDrawCard={handleDrawCard}
-            onPlayCard={handlePlayCard}
-            onChooseColor={handleChooseColor}
-            onDeclareUno={handleDeclareUno}
-            onNextTurn={nextTurn}
-            myPlayerId={myPlayerId}
-            selectedCardId={selectedCardId}
-            onSelectCard={setSelectedCardId}
-            chosenColor={gameState?.topCard.color === 'wild' ? (gameState.topCard.color as any) : undefined}
-            showColorPicker={showColorPicker}
-            isMyTurn={isMyTurnBool}
-            hasUnoButton={hasUnoButton(myPlayerId)}
-            winnerId={gameState?.winnerId ?? null}
-            drawPenalty={gameState?.drawPenalty ?? 0}
-            lastAction={gameState?.lastAction ?? null}
-          />
-        )}
+      {room.status === 'playing' && (
+        <GameTable
+          roomCode={room.roomId}
+          opponent={opponent ?? null}
+          currentPlayerId={gameState?.currentPlayerId ?? null}
+          topCard={gameState?.topCard ?? { id: 'top-1', color: 'red', value: '0', ownerId: null }}
+          deckCount={gameState?.deck.length ?? 0}
+          onExit={() => navigate('/')}
+          onDrawCard={handleDrawCard}
+          onPlayCard={handlePlayCard}
+          onDeclareUno={handleDeclareUno}
+          myPlayerId={myPlayerId}
+          selectedCardId={selectedCardId}
+          onSelectCard={setSelectedCardId}
+          activeColor={activeColor}
+          isMyTurn={isMyTurnBool}
+          hasUnoButton={hasUnoButton(myPlayerId)}
+          unoDisabled={!hasUnoButton(myPlayerId)}
+          handCards={me?.hand ?? []}
+          drawPenalty={gameState?.drawPenalty ?? 0}
+        />
+      )}
 
-        <LaughReaction visible={reaction.type === 'laugh'} targetUsername={reaction.targetId} />
-      </div>
+      {error && (
+        <div className="fixed top-4 left-4 right-4 flex justify-center z-50">
+          <div className="bg-[#D94848]/10 border border-[#D94848]/30 text-[#D94848] text-xs font-semibold uppercase px-3 py-2 rounded-lg">
+            {error}
+          </div>
+        </div>
+      )}
+
+      <LaughReaction visible={reaction.type === 'laugh'} targetUsername={reaction.targetId} />
     </div>
   )
 }

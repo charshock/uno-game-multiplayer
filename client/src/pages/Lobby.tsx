@@ -1,9 +1,8 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useCallback } from 'react'
 import { useNavigate, useSearchParams, Link } from 'react-router-dom'
-import { Lobby } from '../components/Lobby'
 import { joinRoom, getGameState } from '../api/unoApi'
 
-export default function LobbyPage() {
+export default function Lobby() {
   const [searchParams] = useSearchParams()
   const navigate = useNavigate()
   const roomCode = searchParams.get('room') || ''
@@ -17,27 +16,50 @@ export default function LobbyPage() {
   ])
   const [started, setStarted] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [dirtyMode, setDirtyMode] = useState(false)
 
   const canStart = isCreator && players.length >= 1
+
+  const fetchPlayers = useCallback(async () => {
+    if (!roomCode || !playerId) return
+    try {
+      const data = await getGameState(roomCode, playerId)
+      if (data.ok && data.players) {
+        setPlayers(
+          data.players.map((p: any) => ({
+            playerId: p.playerId,
+            username: p.username,
+            isCreator: p.isCreator,
+            hand: [],
+            hasUnoDeclared: p.hasUnoDeclared,
+            reaction: p.reaction,
+          }))
+        )
+      }
+    } catch {
+      // Ignorar errores de polling
+    }
+  }, [roomCode, playerId])
 
   useEffect(() => {
     if (!roomCode) return
 
     const init = async () => {
-      // Si ya tenemos playerId de la URL (vino de CreateRoom), no necesitamos unirse de nuevo
       if (playerIdFromUrl) {
         try {
           const data = await getGameState(roomCode, playerIdFromUrl)
           if (data.ok && data.players) {
             setPlayerId(playerIdFromUrl)
-            setPlayers(data.players.map((p: any) => ({
-              playerId: p.playerId,
-              username: p.username,
-              isCreator: p.isCreator,
-              hand: [],
-              hasUnoDeclared: p.hasUnoDeclared,
-              reaction: p.reaction,
-            })))
+            setPlayers(
+              data.players.map((p: any) => ({
+                playerId: p.playerId,
+                username: p.username,
+                isCreator: p.isCreator,
+                hand: [],
+                hasUnoDeclared: p.hasUnoDeclared,
+                reaction: p.reaction,
+              }))
+            )
           }
         } catch {
           // Ignorar errores iniciales
@@ -62,38 +84,22 @@ export default function LobbyPage() {
 
     init()
 
-    // Polling del lobby para ver quién se une
-    const interval = setInterval(async () => {
-      if (!playerId) return
-      try {
-        const data = await getGameState(roomCode, playerId)
-        if (data.ok && data.players) {
-          setPlayers(data.players.map((p: any) => ({
-            playerId: p.playerId,
-            username: p.username,
-            isCreator: p.isCreator,
-            hand: [],
-            hasUnoDeclared: p.hasUnoDeclared,
-            reaction: p.reaction,
-          })))
-        }
-      } catch {
-        // Ignorar errores de polling en el lobby
-      }
-    }, 3000)
-
+    const interval = setInterval(fetchPlayers, 3000)
     return () => clearInterval(interval)
-  }, [roomCode, name, playerIdFromUrl])
+  }, [roomCode, name, playerIdFromUrl, playerId, fetchPlayers])
 
   const handleStartGame = async () => {
     if (!isCreator || !playerId) return
 
     try {
-      const res = await fetch(`${process.env.NODE_ENV === "development" ? "http://localhost:3000" : ""}/api/rooms/start`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ roomId: roomCode, playerId }),
-      })
+      const res = await fetch(
+        `${process.env.NODE_ENV === "development" ? "http://localhost:3000" : ""}/api/rooms/start`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ roomId: roomCode, playerId }),
+        }
+      )
       const data = await res.json()
       if (!data.ok) {
         setError(data.error || 'No se pudo iniciar la partida')
@@ -107,14 +113,102 @@ export default function LobbyPage() {
   }
 
   return (
-    <Lobby
-      players={players}
-      currentUserId={playerId || 'me'}
-      onStartGame={handleStartGame}
-      canStart={canStart && !started}
-      roomCode={roomCode}
-      isStarted={started}
-      error={error}
-    />
+    <div className="min-h-[100dvh] flex flex-col items-center justify-center p-1.5 bg-[#0A0D12]">
+      <div className="flex flex-col items-center gap-2 mb-6">
+        <div className="relative inline-flex">
+          <div
+            className="w-8 h-8 rounded-lg bg-gradient-to-tr from-[#22D3EE] to-[#3B82F6] rotate-12 flex items-center justify-center"
+            style={{ transform: 'rotate(12deg)' }}
+          >
+            <span className="text-[#0A0D12] font-black text-xs italic uppercase">U</span>
+          </div>
+        </div>
+        <div className="flex items-baseline gap-1">
+          <span className="text-3xl font-black italic uppercase tracking-tight text-white">Uno</span>
+          <span className="text-3xl font-black italic uppercase tracking-tight text-[#3B82F6]">Social</span>
+        </div>
+        <p className="text-xs font-semibold tracking-widest text-[#6B7280] uppercase">Juego de cartas multijugador</p>
+      </div>
+
+      <div
+        className="w-full max-w-[380px] bg-[#121519] border border-[rgba(255,255,255,0.08)] rounded-[24px] p-6 flex flex-col gap-1"
+      >
+        <div className="flex flex-col gap-0.5">
+          <label className="text-xs font-semibold tracking-widest uppercase text-[#D1D5DB]">Tu nombre</label>
+          <input
+            className="w-full h-12 bg-[#090B0E] border border-[rgba(255,255,255,0.08)] rounded-12 px-4 text-white font-semibold italic uppercase placeholder-[#6B7280] outline-none focus:border-[#3B82F6]"
+            value={name}
+            readOnly
+            placeholder="Escribí tu nombre"
+          />
+        </div>
+
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-col gap-0.5">
+            <span className="text-xs font-semibold tracking-widest uppercase text-[#D1D5DB]">Modo de juego</span>
+            <span className="text-xs font-medium text-white uppercase">Rápido</span>
+          </div>
+          <button
+            role="switch"
+            aria-checked={dirtyMode}
+            onClick={() => setDirtyMode(!dirtyMode)}
+            className={`switch-pill ${dirtyMode ? 'switch-pill--checked' : ''} p-0`}
+          >
+            <div className="switch-pill-thumb"></div>
+          </button>
+        </div>
+
+        <div className="flex flex-col gap-0.5 mt-2">
+          <button
+            onClick={async () => {
+              if (!roomCode) {
+                navigate(`/crear-sala?name=${encodeURIComponent(name)}`)
+                return
+              }
+              await handleStartGame()
+            }}
+            disabled={!canStart || started || !playerId}
+            className="btn-primary disabled:opacity-40 disabled:cursor-not-allowed text-white"
+          >
+            {started ? 'Partida iniciada' : canStart ? 'Iniciar juego' : 'Esperando jugador'}
+          </button>
+          <button
+            onClick={() => navigate(`/unirse?name=${encodeURIComponent(name)}`)}
+            className="btn-secondary text-[#D1D5DB]"
+          >
+            Unirse a otra sala
+          </button>
+          <button
+            onClick={() => navigate('/')}
+            className="btn-secondary text-[#D1D5DB]"
+          >
+            Volver al inicio
+          </button>
+        </div>
+      </div>
+
+      {error && (
+        <div className="mt-4 flex items-center gap-2 px-3 py-2 rounded-lg bg-[#D94848]/10 border border-[#D94848]/30 text-[#D94848] text-xs font-semibold uppercase">
+          {error}
+        </div>
+      )}
+
+      <div className="mt-6 flex flex-col items-center gap-1">
+        <span className="text-xs font-semibold tracking-widest uppercase text-[#6B7280]">Sala</span>
+        <span className="text-xs font-mono text-[#3B82F6] uppercase">{roomCode || '—'}</span>
+      </div>
+
+      <div className="mt-6 flex items-center gap-2">
+        <span className="text-xs font-semibold text-[#D1D5DB] uppercase">Jugadores:</span>
+        {players.map((p) => (
+          <span
+            key={p.playerId}
+            className={`px-3 py-1.5 rounded-full text-xs font-semibold uppercase ${p.isCreator ? 'bg-[#3B82F6]/20 text-[#3B82F6] border border-[#3B82F6]/40' : 'bg-[#16191E] border border-[rgba(255,255,255,0.08)] text-[#D1D5DB]'}`}
+          >
+            {p.username}
+          </span>
+        ))}
+      </div>
+    </div>
   )
 }

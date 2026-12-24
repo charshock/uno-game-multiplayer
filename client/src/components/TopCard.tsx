@@ -1,6 +1,6 @@
 import React from 'react'
 import type { Card } from '../shared/types'
-import { colorToTailwind } from '../utils/cardUtils'
+import { UnoCard } from './UnoCard'
 
 interface TopCardProps {
   card: Card
@@ -8,14 +8,17 @@ interface TopCardProps {
 }
 
 export const TopCard: React.FC<TopCardProps> = ({ card, highlight = false }) => {
-  const cls = `rounded-xl border-2 p-2 flex flex-col items-center justify-center min-w-[72px] min-h-[96px] shadow-sm transition-all duration-200 ${colorToTailwind(card.color)} ${
-    highlight ? 'outline-4 outline-indigo-500 outline-offset-2 scale-105' : ''
-  }`
+  const cls = highlight ? 'scale-[1.05] shadow-lg shadow-blue-500/20' : ''
 
   return (
-    <div className={cls} aria-label={`Carta de descarte: ${card.color} ${card.value}`}>
-      <div className="text-xs font-bold uppercase opacity-90">{card.value}</div>
-      <div className="mt-1 text-lg">{card.color === 'wild' ? '★' : '●'}</div>
+    <div className={`relative aspect-[2/3] w-[72px] h-[96px] ${cls}`}>
+      <UnoCard
+        color={card.color as 'red' | 'blue' | 'yellow' | 'green' | 'black'}
+        value={card.value}
+        rotationDeg={0}
+        size="md"
+        disabled
+      />
     </div>
   )
 }

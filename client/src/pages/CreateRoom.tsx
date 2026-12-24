@@ -29,55 +29,73 @@ export default function CreateRoom() {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-slate-50 p-4">
-      <div className="max-w-md w-full space-y-6 p-8 rounded-2xl bg-white shadow-sm border border-slate-200">
-        <h1 className="text-2xl font-bold text-slate-900">Crear sala</h1>
-        <p className="text-slate-600">Sala de {name.get('name') || 'jugador'}</p>
+    <div className="min-h-[100dvh] flex flex-col items-center justify-center p-1.5 bg-[#0A0D12]">
+      <div className="flex flex-col items-center gap-2 mb-8">
+        <div className="relative inline-flex">
+          <div
+            className="w-8 h-8 rounded-lg bg-gradient-to-tr from-[#22D3EE] to-[#3B82F6] rotate-12 flex items-center justify-center"
+            style={{ transform: 'rotate(12deg)' }}
+          >
+            <span className="text-[#0A0D12] font-black text-xs italic uppercase">U</span>
+          </div>
+        </div>
+        <div className="flex items-baseline gap-1">
+          <span className="text-4xl font-black italic uppercase tracking-tight text-white">Uno</span>
+          <span className="text-4xl font-black italic uppercase tracking-tight text-[#3B82F6]">Social</span>
+        </div>
+        <p className="text-xs font-semibold tracking-widest text-[#6B7280] uppercase">Crear una sala nueva</p>
+      </div>
 
+      <div className="w-full max-w-[380px] bg-[#121519] border border-[rgba(255,255,255,0.08)] rounded-[24px] p-6 flex flex-col gap-1">
         {!created ? (
           <button
             onClick={create}
             disabled={loading}
-            className="w-full rounded-lg bg-indigo-600 px-4 py-3 text-white font-semibold disabled:opacity-50 disabled:cursor-not-allowed hover:bg-indigo-700"
+            className="btn-primary disabled:opacity-40 disabled:cursor-not-allowed text-white"
           >
             {loading ? 'Creando...' : 'Crear sala'}
           </button>
         ) : (
           <>
-            <div className="space-y-2">
-              <p className="text-sm font-medium text-slate-700">Código de sala:</p>
+            <div className="flex flex-col gap-0.5">
+              <label className="text-xs font-semibold tracking-widest uppercase text-[#D1D5DB]">Código de sala</label>
               <input
                 readOnly
                 value={roomCode}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-indigo-600 font-mono text-center select-all focus:outline-none"
+                className="w-full h-12 bg-[#090B0E] border border-[rgba(255,255,255,0.08)] rounded-12 px-4 text-[#3B82F6] font-mono font-bold text-center select-all outline-none"
               />
-              <p className="text-xs text-slate-500">Compartí este código para que otros se unan.</p>
+              <p className="text-[0.6875rem] font-semibold tracking-widest uppercase text-[#6B7280]">
+                Compartí este código para que otros se unan.
+              </p>
             </div>
-            <button
-              onClick={() =>
-                navigate(`/lobby?room=${roomCode}&name=${name.get('name')}&creator=true&playerId=${playerId}`)
-              }
-              className="w-full rounded-lg bg-indigo-600 px-4 py-3 text-white font-semibold hover:bg-indigo-700"
-            >
-              Ir al lobby
-            </button>
-            <button
-              onClick={() =>
-                navigate(`/juego?room=${roomCode}&host=true&name=${name.get('name')}&playerId=${playerId}`)
-              }
-              className="w-full rounded-lg border border-slate-300 px-4 py-3 text-slate-700 font-semibold hover:bg-slate-100"
-            >
-              Iniciar juego directamente
-            </button>
+
+            <div className="flex flex-col gap-0.5 mt-4">
+              <button
+                onClick={() =>
+                  navigate(`/lobby?room=${roomCode}&name=${name.get('name')}&creator=true&playerId=${playerId}`)
+                }
+                className="btn-primary text-white"
+              >
+                Ir al lobby
+              </button>
+              <button
+                onClick={() =>
+                  navigate(`/juego?room=${roomCode}&host=true&name=${name.get('name')}&playerId=${playerId}`)
+                }
+                className="btn-secondary text-[#D1D5DB]"
+              >
+                Iniciar juego directamente
+              </button>
+            </div>
           </>
         )}
 
-        <a
-          href="/"
-          className="block text-center text-sm text-slate-500 hover:text-slate-700"
+        <button
+          onClick={() => navigate('/')}
+          className="mt-4 text-[0.6875rem] font-semibold tracking-widest uppercase text-[#6B7280] hover:text-white transition-colors"
         >
           ← Volver al inicio
-        </a>
+        </button>
       </div>
     </div>
   )

@@ -18,8 +18,8 @@ export default function JoinRoom() {
     setLoading(true)
     setError('')
     try {
-      const playerId = `p-${Math.random().toString(36).slice(2, 9)}`
-      const res = await apiJoinRoom(code.toUpperCase(), playerId, name.get('name') || 'Jugador')
+      const pid = `p-${Math.random().toString(36).slice(2, 9)}`
+      const res = await apiJoinRoom(code.toUpperCase(), pid, name.get('name') || 'Jugador')
       if (res.ok) {
         navigate(`/lobby?room=${code.toUpperCase()}&name=${encodeURIComponent(name.get('name') || 'Jugador')}`)
       } else {
@@ -33,39 +33,54 @@ export default function JoinRoom() {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-slate-50 p-4">
-      <div className="max-w-md w-full space-y-6 p-8 rounded-2xl bg-white shadow-sm border border-slate-200">
-        <h1 className="text-2xl font-bold text-slate-900">Unirse a sala</h1>
-        <p className="text-slate-600">Ingresá el código que te compartió el creador</p>
+    <div className="min-h-[100dvh] flex flex-col items-center justify-center p-1.5 bg-[#0A0D12]">
+      <div className="flex flex-col items-center gap-2 mb-8">
+        <div className="relative inline-flex">
+          <div
+            className="w-8 h-8 rounded-lg bg-gradient-to-tr from-[#22D3EE] to-[#3B82F6] rotate-12 flex items-center justify-center"
+            style={{ transform: 'rotate(12deg)' }}
+          >
+            <span className="text-[#0A0D12] font-black text-xs italic uppercase">U</span>
+          </div>
+        </div>
+        <div className="flex items-baseline gap-1">
+          <span className="text-4xl font-black italic uppercase tracking-tight text-white">Uno</span>
+          <span className="text-4xl font-black italic uppercase tracking-tight text-[#3B82F6]">Social</span>
+        </div>
+        <p className="text-xs font-semibold tracking-widest text-[#6B7280] uppercase">Unirse a una sala existente</p>
+      </div>
 
+      <div className="w-full max-w-[380px] bg-[#121519] border border-[rgba(255,255,255,0.08)] rounded-[24px] p-6 flex flex-col gap-1">
         {error && (
-          <p className="text-sm text-red-600 bg-red-50 rounded-lg px-3 py-2">{error}</p>
+          <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[#D94848]/10 border border-[#D94848]/30 text-[#D94848] text-xs font-semibold uppercase">
+            {error}
+          </div>
         )}
 
-        <form onSubmit={join} className="space-y-3">
-          <label className="block text-sm font-medium text-slate-700">Código de sala</label>
+        <form onSubmit={join} className="flex flex-col gap-0.5">
+          <label className="text-xs font-semibold tracking-widest uppercase text-[#D1D5DB]">Código de sala</label>
           <input
-            className="w-full rounded-lg border border-slate-300 px-3 py-2 text-slate-900 uppercase focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none"
+            className="w-full h-12 bg-[#090B0E] border border-[rgba(255,255,255,0.08)] rounded-12 px-4 text-white font-mono font-bold uppercase placeholder-[#6B7280] outline-none focus:border-[#3B82F6]"
             value={code}
             onChange={(e) => setCode(e.target.value.toUpperCase())}
             placeholder="ABC123"
             maxLength={6}
           />
           <button
-            className="w-full rounded-lg bg-indigo-600 px-4 py-3 text-white font-semibold hover:bg-indigo-700"
+            className="btn-primary disabled:opacity-40 disabled:cursor-not-allowed text-white"
             type="submit"
-            disabled={loading}
+            disabled={loading || !code}
           >
             {loading ? 'Uniendo...' : 'Unirse'}
           </button>
         </form>
 
-        <a
-          href="/"
-          className="block text-center text-sm text-slate-500 hover:text-slate-700"
+        <button
+          onClick={() => navigate('/')}
+          className="mt-4 text-[0.6875rem] font-semibold tracking-widest uppercase text-[#6B7280] hover:text-white transition-colors"
         >
           ← Volver al inicio
-        </a>
+        </button>
       </div>
     </div>
   )

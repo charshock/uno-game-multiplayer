@@ -1,6 +1,6 @@
 import React, { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { createRoom, joinRoom } from '../api/unoApi'
+import { createRoom } from '../api/unoApi'
 
 export default function Home() {
   const [name, setName] = useState('')
@@ -8,22 +8,35 @@ export default function Home() {
   const navigate = useNavigate()
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-slate-50 p-4">
-      <div className="max-w-md w-full space-y-6 p-8 rounded-2xl bg-white shadow-sm border border-slate-200">
-        <h1 className="text-3xl font-bold text-slate-900">UNO</h1>
-        <p className="text-slate-600">Juego multijugador minimalista</p>
+    <div className="min-h-[100dvh] flex flex-col items-center justify-center p-1.5 bg-[#0A0D12]">
+      <div className="flex flex-col items-center gap-2 mb-8">
+        <div className="relative inline-flex">
+          <div
+            className="w-8 h-8 rounded-lg bg-gradient-to-tr from-[#22D3EE] to-[#3B82F6] rotate-12 flex items-center justify-center"
+            style={{ transform: 'rotate(12deg)' }}
+          >
+            <span className="text-[#0A0D12] font-black text-xs italic uppercase">U</span>
+          </div>
+        </div>
+        <div className="flex items-baseline gap-1">
+          <span className="text-4xl font-black italic uppercase tracking-tight text-white">Uno</span>
+          <span className="text-4xl font-black italic uppercase tracking-tight text-[#3B82F6]">Social</span>
+        </div>
+        <p className="text-xs font-semibold tracking-widest text-[#6B7280] uppercase">Juego de cartas multijugador</p>
+      </div>
 
-        <div className="space-y-3">
-          <label className="block text-sm font-medium text-slate-700">Tu nombre de usuario</label>
+      <div className="w-full max-w-[380px] bg-[#121519] border border-[rgba(255,255,255,0.08)] rounded-[24px] p-6 flex flex-col gap-1">
+        <div className="flex flex-col gap-0.5">
+          <label className="text-xs font-semibold tracking-widest uppercase text-[#D1D5DB]">Tu nombre</label>
           <input
-            className="w-full rounded-lg border border-slate-300 px-3 py-2 text-slate-900 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none"
+            className="w-full h-12 bg-[#090B0E] border border-[rgba(255,255,255,0.08)] rounded-12 px-4 text-white font-semibold italic uppercase placeholder-[#6B7280] outline-none focus:border-[#3B82F6]"
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="Escribí tu nombre"
           />
         </div>
 
-        <div className="space-y-2">
+        <div className="flex flex-col gap-0.5 mt-4">
           <button
             onClick={async () => {
               setLoading(true)
@@ -41,21 +54,21 @@ export default function Home() {
               }
             }}
             disabled={!name || loading}
-            className="w-full rounded-lg bg-indigo-600 px-4 py-3 text-white font-semibold disabled:opacity-50 disabled:cursor-not-allowed hover:bg-indigo-700"
+            className="btn-primary disabled:opacity-40 disabled:cursor-not-allowed text-white"
           >
             {loading ? 'Creando...' : 'Crear sala'}
           </button>
           <button
             onClick={() => navigate(`/unirse?name=${encodeURIComponent(name)}`)}
-            disabled={!name || loading}
-            className="w-full rounded-lg border border-slate-300 px-4 py-3 text-slate-700 font-semibold hover:bg-slate-100 disabled:opacity-50 disabled:cursor-not-allowed"
+            disabled={loading}
+            className="btn-secondary text-[#D1D5DB]"
           >
             Unirse a sala
           </button>
           <button
             onClick={() => navigate(`/juego?mode=cpu&name=${encodeURIComponent(name)}`)}
-            disabled={!name || loading}
-            className="w-full rounded-lg border border-slate-300 px-4 py-3 text-slate-700 font-semibold hover:bg-slate-100 disabled:opacity-50 disabled:cursor-not-allowed"
+            disabled={loading}
+            className="btn-secondary text-[#D1D5DB]"
           >
             Jugar vs CPU
           </button>
