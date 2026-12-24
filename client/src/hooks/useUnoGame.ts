@@ -35,7 +35,7 @@ export function useUnoGame(initialPlayers: Player[], myPlayerId?: string) {
     roomId: initialPlayers[0]?.roomId || makeRoomCode(),
     creatorId: initialPlayers[0]?.playerId || myPlayerId || makeId(),
     name: null,
-    players: initialPlayers.map((p, i) => ({ ...p, isCreator: i === 0 })),
+    players: (Array.isArray(initialPlayers) ? initialPlayers : [initialPlayers]).map((p, i) => ({ ...p, isCreator: i === 0 })),
     status: 'waiting',
     createdAt: Date.now(),
     gameState: null,

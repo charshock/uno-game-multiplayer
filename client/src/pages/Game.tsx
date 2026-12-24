@@ -69,7 +69,8 @@ export default function Game() {
     const timer = setTimeout(() => {
       const rival = safePlayers.find((p) => p.playerId === gameState!.currentPlayerId)
       if (!rival) return
-      const playableCard = rival.hand.find((c) =>
+      const rivalHand = Array.isArray(rival.hand) ? rival.hand : []
+      const playableCard = rivalHand.find((c) =>
         gameState!.topCard
           ? c.color === gameState!.topCard.color ||
             c.value === gameState!.topCard.value ||
@@ -88,7 +89,8 @@ export default function Game() {
   const handlePlayCard = useCallback(
     (cardId: string) => {
       if (!canPlay) return
-      const card = me?.hand.find((c) => c.id === cardId)
+      const myHand = Array.isArray(me?.hand) ? me.hand : []
+      const card = myHand.find((c) => c.id === cardId)
       if (!card) return
       const needsColor = card.color === 'wild'
       if (needsColor) {
