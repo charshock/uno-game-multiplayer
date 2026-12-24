@@ -2,11 +2,10 @@
   "version": 2,
   "framework": null,
   "builds": [
-    { "src": "client/package.json", "use": "@vercel/static-build", "config": { "distDir": "dist" } },
-    { "src": "server/api/**/*.js", "use": "@vercel/node" }
+    { "src": "client/package.json", "use": "@vercel/static-build", "config": { "distDir": "dist" } }
   ],
   "routes": [
-    { "src": "/api/(.*)", "dest": "/server/api/$1", "methods": ["GET", "POST", "OPTIONS"] },
+    { "src": "/api/(.*)", "dest": "/api/$1", "methods": ["GET", "POST", "OPTIONS"] },
     { "src": "/(.*)", "dest": "/client/index.html" }
   ],
   "headers": [
