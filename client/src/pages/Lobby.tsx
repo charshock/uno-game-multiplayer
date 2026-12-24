@@ -16,7 +16,6 @@ export default function Lobby() {
   ])
   const [started, setStarted] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [dirtyMode, setDirtyMode] = useState(false)
 
   const canStart = isCreator && players.length >= 1
 
@@ -143,19 +142,9 @@ export default function Lobby() {
           />
         </div>
 
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex flex-col gap-0.5">
-            <span className="text-xs font-semibold tracking-widest uppercase text-[#D1D5DB]">Modo de juego</span>
-            <span className="text-xs font-medium text-white uppercase">Rápido</span>
-          </div>
-          <button
-            role="switch"
-            aria-checked={dirtyMode}
-            onClick={() => setDirtyMode(!dirtyMode)}
-            className={`switch-pill ${dirtyMode ? 'switch-pill--checked' : ''} p-0`}
-          >
-            <div className="switch-pill-thumb"></div>
-          </button>
+        <div className="flex flex-col gap-0.5">
+          <span className="text-xs font-semibold tracking-widest uppercase text-[#D1D5DB]">Modo de juego</span>
+          <span className="text-xs font-medium text-white uppercase">Rápido</span>
         </div>
 
         <div className="flex flex-col gap-0.5 mt-2">

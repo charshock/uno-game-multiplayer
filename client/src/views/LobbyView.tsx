@@ -9,7 +9,6 @@ export const LobbyView: React.FC = () => {
   const [searchParams] = useSearchParams()
   const navigate = useNavigate()
   const [name, setName] = useState('')
-  const [dirtyMode, setDirtyMode] = useState(false)
   const [loading, setLoading] = useState(false)
 
   const handleCreateRoom = async () => {
@@ -53,15 +52,6 @@ export const LobbyView: React.FC = () => {
           onChange={setName}
           placeholder="Escribí tu nombre"
           disabled={loading}
-        />
-
-        {/* ModeToggleCard */}
-        <UnoToggle
-          label="Modo sucio"
-          description="Activa efectos especiales de juego"
-          checked={dirtyMode}
-          onChange={setDirtyMode}
-          icon="★"
         />
 
         {/* ActionGroup */}

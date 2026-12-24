@@ -32,12 +32,33 @@
 - Despliegue en Vercel
 - Documentación
 
+### Fase 6: Rediseño UI/UX Uno Social (cambio de alcance)
+- Aplicar design tokens (paleta oscura, tipografía Inter, radios, acentos) — Edge
+- Implementar componente UnoCard reutilizable (ratio 2/3, borde 2.5px, rotación alternada) — Edge + Junior Dev
+- Rediseñar vista Lobby (menú principal) y mesa de juego — Edge + Junior Dev
+- Extender plan de QA con casos de UI/UX del rediseño y re-ejecutar pruebas — Scout
+- Supervisión técnica: verificar que no afecte APIs ni despliegue en Vercel — Atlas
+
 ## Tareas delegadas por agente
-- Atlas: Arquitectura técnica, Vercel, CI/CD
-- Edge: Frontend React, componentes UI, sistema de cartas
+- Atlas: Arquitectura técnica, Vercel, CI/CD, supervisión del rediseño (sin cambios de backend)
+- Edge: Frontend React, componentes UI, sistema de cartas, rediseño visual completo
 - Rhea: Diseño del sistema (salas, estado, reglas UNO)
 - Aegis: Seguridad (códigos de sala, validación)
-- Scout: Plan de pruebas
+- Scout: Plan de pruebas, extensión QA con casos de UI/UX del rediseño
 - Rowena: Cronograma y coordinación
-- Junior Dev: Soporte de implementación
+- Junior Dev: Soporte de implementación, componentes UI visuales del rediseño
 - Vera: Documentación de despliegue
+
+## Estado del rediseño Uno Social
+| Agente | Estado | Entrega | Bloqueos |
+|--------|--------|---------|----------|
+| Atlas | Completado (0 horas) | Supervisión técnica aprobada; no hay cambios de backend | Ninguno |
+| Edge | Completado | Rediseño visual implementado, build OK | Ninguno |
+| Junior Dev | Completado | Componentes UI (UnoCard, UnoButton, UnoToggle, UnoInput), tokens, sonidos, vistas; push a GitHub | Ninguno |
+| Scout | Pendiente | Extender plan QA, 45 pruebas + 4 E2E; ~3 días laborables | Espera confirmación de que el rediseño está listo para probar |
+
+## Dependencias del rediseño
+- Scout depende de Edge y Junior Dev: componentes rediseñados listos para probar (ya entregados).
+- Scout depende de Atlas: confirmación de que APIs y reglas no cambiaron (ya confirmado).
+- No hay dependencias de backend: el rediseño es puramente visual y no afecta los 9 endpoints ni shared/rules.ts ni shared/types.ts.
+- El despliegue en Vercel no se ve afectado: no cambia la estructura del cliente.
