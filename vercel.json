@@ -1,16 +1,18 @@
 {
   "version": 2,
   "framework": null,
-  "builds": [
-    { "src": "client/package.json", "use": "@vercel/static-build", "config": { "distDir": "dist" } },
-    { "src": "api/**/*.js", "use": "@vercel/node" }
-  ],
+  "build": {
+    "buildCommand": "cd client && npm install && npm run build",
+    "outputDirectory": "client/dist"
+  },
+  "functions": {
+    "api/**/*.js": {
+      "runtime": "nodejs18.x"
+    }
+  },
   "routes": [
-    { "src": "/api/rooms/create", "dest": "/api/rooms/create.js", "methods": ["POST", "OPTIONS"] },
-    { "src": "/api/rooms/join", "dest": "/api/rooms/join.js", "methods": ["POST", "OPTIONS"] },
-    { "src": "/api/rooms/start", "dest": "/api/rooms/start.js", "methods": ["POST", "OPTIONS"] },
-    { "src": "/api/game/(.*)", "dest": "/api/game.js", "methods": ["GET", "POST", "OPTIONS"] },
-    { "src": "/api/auth/(.*)", "dest": "/api/auth.js", "methods": ["GET", "POST", "OPTIONS"] },
+    { "src": "/api/(.*)", "methods": ["GET", "POST", "OPTIONS"] },
+    { "src": "/assets/(.*)", "dest": "/assets/$1" },
     { "src": "/(.*)", "dest": "/index.html" }
   ],
   "headers": [

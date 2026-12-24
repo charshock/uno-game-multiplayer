@@ -1,6 +1,6 @@
 // Endpoints consolidados de juego UNO: state, play, draw, turn, uno, penalty, color, poll
 // Todas las rutas /api/game/* se dirigen aquí mediante vercel.json
-const { getRoom, setRoom } = require("../shared/game-state");
+const { getRoom, setRoom } = require("./shared/game-state");
 const {
   validatePlayCard, applyCardPlay,
   validateDrawCard, applyDrawCard,
@@ -8,7 +8,7 @@ const {
   validateDeclareUno, applyDeclareUno,
   applyUnoPenalty,
   applyChooseColor,
-} = require("../shared/rules");
+} = require("./shared/rules");
 
 function addEvent(room, type, playerId, payload) {
   return {

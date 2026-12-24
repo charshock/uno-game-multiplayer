@@ -1,7 +1,7 @@
 // Crear una sala de UNO: genera código de sala y estado inicial en Upstash Redis
 // POST /api/rooms/create  body: { username: string }
 // El servidor genera roomId y creatorId; el cliente no debe proveerlos.
-const { setRoom } = require("../shared/game-state");
+const { setRoom } = require("./shared/game-state");
 const MAX_PLAYERS = 4;
 
 function generateRoomCode() {
@@ -49,7 +49,7 @@ module.exports = async (req, res) => {
   let attempts = 0;
   while (attempts < 10) {
     roomId = generateRoomCode();
-    const existing = await (require("../shared/game-state").getRoom)(roomId);
+    const existing = await (require("./shared/game-state").getRoom)(roomId);
     if (!existing) break;
     attempts++;
   }
