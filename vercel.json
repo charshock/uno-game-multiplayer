@@ -6,11 +6,8 @@
     { "src": "api/**/*.js", "use": "@vercel/node" }
   ],
   "routes": [
-    { "src": "/api/rooms/create", "dest": "/api/rooms/create.js", "methods": ["POST", "OPTIONS"] },
-    { "src": "/api/rooms/join", "dest": "/api/rooms/join.js", "methods": ["POST", "OPTIONS"] },
-    { "src": "/api/rooms/start", "dest": "/api/rooms/start.js", "methods": ["POST", "OPTIONS"] },
-    { "src": "/api/game/(.*)", "dest": "/api/game.js", "methods": ["GET", "POST", "OPTIONS"] },
-    { "src": "/api/auth/(.*)", "dest": "/api/auth.js", "methods": ["GET", "POST", "OPTIONS"] },
+    { "src": "/api/(.*)", "methods": ["GET", "POST", "OPTIONS"] },
+    { "src": "/client/assets/(.*)", "dest": "/client/dist/assets/$1" },
     { "src": "/(.*)", "dest": "/client/index.html" }
   ],
   "headers": [
