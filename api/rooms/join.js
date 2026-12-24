@@ -1,7 +1,7 @@
 // Unirse a una sala de UNO: valida código, agrega jugador, guarda en Upstash Redis
 // POST /api/rooms/join  body: { roomId: string, username: string }
 // El servidor genera playerId; el cliente no debe proveerlo.
-const { getRoom, setRoom } = require("./shared/game-state");
+const { getRoom, setRoom } = require("../../shared/game-state");
 const MAX_PLAYERS = 4;
 
 function generatePlayerId() {

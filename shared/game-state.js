@@ -9,11 +9,15 @@ let useRedis = false;
 
 try {
   const { Redis } = require("@upstash/redis");
-  const redis = new Redis({
-    url: process.env.UPSTASH_REDIS_REST_URL,
-    token: process.env.UPSTASH_REDIS_REST_TOKEN,
-  });
-  useRedis = true;
+  const redisUrl = process.env.UPSTASH_REDIS_REST_URL;
+  const redisToken = process.env.UPSTASH_REDIS_REST_TOKEN;
+  if (redisUrl && redisToken) {
+    const redis = new Redis({
+      url: redisUrl,
+      token: redisToken,
+    });
+    useRedis = true;
+  }
 } catch {
   // Redis no disponible en este entorno, usar memoria
 }

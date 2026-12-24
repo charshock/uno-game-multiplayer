@@ -1,7 +1,7 @@
 // Iniciar una partida de UNO: solo el creador puede iniciar, valida estado waiting
 // POST /api/rooms/start  body: { roomId: string, playerId: string }
-const { getRoom, setRoom } = require("./shared/game-state");
-const { generateDeck, shuffle, drawInitialTopCard, createInitialGameState } = require("../../../shared/rules");
+const { getRoom, setRoom } = require("../../shared/game-state");
+const { generateDeck, shuffle, drawInitialTopCard, createInitialGameState } = require("../../shared/rules");
 
 module.exports = async (req, res) => {
   if (req.method === "OPTIONS") {
