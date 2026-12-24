@@ -23,7 +23,7 @@ export default function Lobby() {
     if (!roomCode || !playerId) return
     try {
       const data = await getGameState(roomCode, playerId)
-      if (data.ok && data.players) {
+      if (data.ok && Array.isArray(data.players)) {
         setPlayers(
           data.players.map((p: any) => ({
             playerId: p.playerId,
@@ -34,9 +34,11 @@ export default function Lobby() {
             reaction: p.reaction,
           }))
         )
+      } else if (data.ok && !Array.isArray(data.players)) {
+        setError('La respuesta del servidor no es válida')
       }
-    } catch {
-      // Ignorar errores de polling
+    } catch (err: any) {
+      setError(err.message || 'Error al consultar los jugadores')
     }
   }, [roomCode, playerId])
 
@@ -47,7 +49,7 @@ export default function Lobby() {
       if (playerIdFromUrl) {
         try {
           const data = await getGameState(roomCode, playerIdFromUrl)
-          if (data.ok && data.players) {
+          if (data.ok && Array.isArray(data.players)) {
             setPlayerId(playerIdFromUrl)
             setPlayers(
               data.players.map((p: any) => ({
@@ -60,8 +62,8 @@ export default function Lobby() {
               }))
             )
           }
-        } catch {
-          // Ignorar errores iniciales
+        } catch (err: any) {
+          setError(err.message || 'Error al consultar el estado inicial')
         }
         return
       }

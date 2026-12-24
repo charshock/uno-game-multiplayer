@@ -54,9 +54,13 @@ export function useUnoGame(initialPlayers: Player[], myPlayerId?: string) {
       const data = await getGameState(room.roomId, myPlayerIdRef.current)
       if (!data.ok) return
 
+      // Guardia defensiva: validar que players sea un array antes de mapear
+      const currentPlayers = Array.isArray(room.players) ? room.players : []
+      const serverPlayers = Array.isArray(data.players) ? data.players : []
+
       // Actualizar mano propia y estado seguro del servidor
-      const updatedPlayers = room.players.map((p) => {
-        const sp = data.players.find((x: any) => x.playerId === p.playerId)
+      const updatedPlayers = currentPlayers.map((p) => {
+        const sp = serverPlayers.find((x: any) => x.playerId === p.playerId)
         return sp
           ? { ...p, handSize: sp.handSize, hasUnoDeclared: sp.hasUnoDeclared, reaction: sp.reaction }
           : p
@@ -90,8 +94,8 @@ export function useUnoGame(initialPlayers: Player[], myPlayerId?: string) {
           setReaction({ type: 'laugh', targetId: unoPending.username, ts: Date.now() })
         }
       }
-    } catch {
-      // Fallar silencioso en polling: el servidor puede no estar listo todavía
+    } catch (err: any) {
+      setError(err.message || 'Error al consultar el estado de la partida')
     }
   }, [room.roomId])
 
@@ -181,11 +185,12 @@ export function useUnoGame(initialPlayers: Player[], myPlayerId?: string) {
 
   /* ----- derivados ----- */
 
-  const currentPlayer = room.players.find((p) => p.playerId === room.gameState?.currentPlayerId)
+  const safeRoomPlayers = Array.isArray(room.players) ? room.players : []
+  const currentPlayer = safeRoomPlayers.find((p) => p.playerId === room.gameState?.currentPlayerId)
   const isMyTurn = (playerId: string) =>
     Boolean(room.gameState && room.gameState.currentPlayerId === playerId && room.status === 'playing')
   const hasUnoButton = (playerId: string) => {
-    const p = room.players.find((x) => x.playerId === playerId)
+    const p = safeRoomPlayers.find((x) => x.playerId === playerId)
     return Boolean(p && p.handSize === 1 && !p.hasUnoDeclared)
   }
 
