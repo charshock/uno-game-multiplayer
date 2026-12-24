@@ -1,4 +1,8 @@
 {
+  "scripts": {
+    "postinstall": "cd client && npm install",
+    "build": "cd client && npm run build"
+  },
   "devDependencies": {
     "vercel": "^69.10.0"
   },
