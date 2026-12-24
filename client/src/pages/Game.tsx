@@ -47,40 +47,43 @@ export default function Game() {
     fetchState,
   } = useUnoGame(initialPlayer)
 
-  const gameState = room.gameState
-  const me = room.players.find((p) => p.playerId === myPlayerId)
+  // Guardia defensiva: room puede venir sin players o players no ser un array (modo CPU sin sala previa)
+  const safePlayers = room && Array.isArray(room.players) ? room.players : [initialPlayer]
+  const safeGameState = room?.gameState ?? null
+
+  const gameState = safeGameState
+  const me = safePlayers.find((p) => p.playerId === myPlayerId)
   const isMyTurnBool = isMyTurn(myPlayerId)
   const canPlay = isMyTurnBool && gameState && gameState.drawPenalty === 0
 
   // Inicia la partida si es vs CPU o si el host la inicia
   useEffect(() => {
-    if (room.status === 'waiting' && (mode === 'cpu' || isHost)) {
+    if (room && room.status === 'waiting' && (mode === 'cpu' || isHost)) {
       startGame()
     }
-  }, [room.status, mode, isHost, startGame])
+  }, [room, mode, isHost, startGame])
 
   // Lógica de CPU simple: juega automáticamente cuando le toca
   useEffect(() => {
-    if (gameState && gameState.currentPlayerId !== myPlayerId && room.status === 'playing') {
-      const timer = setTimeout(() => {
-        const rival = room.players.find((p) => p.playerId === gameState!.currentPlayerId)
-        if (!rival) return
-        const playableCard = rival.hand.find((c) =>
-          gameState!.topCard
-            ? c.color === gameState!.topCard.color ||
-              c.value === gameState!.topCard.value ||
-              c.color === 'wild'
-            : false
-        )
-        if (playableCard) {
-          playCard(gameState!.currentPlayerId, playableCard.id, playableCard.color === 'wild' ? 'red' : undefined)
-        } else {
-          drawCard(gameState!.currentPlayerId)
-        }
-      }, 1500)
-      return () => clearTimeout(timer)
-    }
-  }, [gameState, myPlayerId, room.status, playCard, drawCard])
+    if (!room || gameState?.currentPlayerId === myPlayerId || room.status !== 'playing') return
+    const timer = setTimeout(() => {
+      const rival = safePlayers.find((p) => p.playerId === gameState!.currentPlayerId)
+      if (!rival) return
+      const playableCard = rival.hand.find((c) =>
+        gameState!.topCard
+          ? c.color === gameState!.topCard.color ||
+            c.value === gameState!.topCard.value ||
+            c.color === 'wild'
+          : false
+      )
+      if (playableCard) {
+        playCard(gameState!.currentPlayerId, playableCard.id, playableCard.color === 'wild' ? 'red' : undefined)
+      } else {
+        drawCard(gameState!.currentPlayerId)
+      }
+    }, 1500)
+    return () => clearTimeout(timer)
+  }, [gameState, myPlayerId, room, safePlayers, playCard, drawCard])
 
   const handlePlayCard = useCallback(
     (cardId: string) => {
@@ -119,17 +122,17 @@ export default function Game() {
     declareUno(myPlayerId)
   }, [declareUno, myPlayerId])
 
-  const opponent = room.players.find((p) => p.playerId !== myPlayerId)
+  const opponent = safePlayers.find((p) => p.playerId !== myPlayerId)
   const activeColor = gameState?.topCard.color === 'wild' ? (gameState.topCard.color as string) : gameState?.topCard.color ?? null
 
-  const playersWithHands = room.players.map((p) => ({
+  const playersWithHands = safePlayers.map((p) => ({
     ...p,
     hand: p.playerId === myPlayerId ? (me?.hand ?? []) : p.hand,
   }))
 
   return (
     <div className="min-h-[100dvh] bg-[#0A0D12]">
-      {room.status === 'waiting' && (
+      {room && room.status === 'waiting' && (
         <div className="flex flex-col items-center justify-center p-4">
           <div className="bg-[#121519] border border-[rgba(255,255,255,0.08)] rounded-[24px] p-6 text-center">
             <h1 className="text-2xl font-black italic uppercase text-white mb-2">Uno Social</h1>
@@ -138,7 +141,7 @@ export default function Game() {
             </p>
             <button
               onClick={startGame}
-              disabled={room.players.length === 0}
+              disabled={safePlayers.length === 0}
               className="w-full h-12 bg-[#3B82F6] rounded-12 font-black italic uppercase text-white disabled:opacity-40 disabled:cursor-not-allowed hover:filter-[brightness(1.1)] transition-all"
             >
               Iniciar juego
@@ -147,7 +150,7 @@ export default function Game() {
         </div>
       )}
 
-      {room.status === 'playing' && (
+      {room && room.status === 'playing' && (
         <GameTable
           roomCode={room.roomId}
           opponent={opponent ?? null}
