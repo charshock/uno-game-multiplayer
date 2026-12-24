@@ -2,6 +2,7 @@
 // POST /api/rooms/create  body: { username: string }
 // El servidor genera roomId y creatorId; el cliente no debe proveerlos.
 const { setRoom } = require("../../shared/game-state");
+const { parseRequestBody } = require("../../shared/parse-body");
 const MAX_PLAYERS = 4;
 
 function generateRoomCode() {
@@ -30,7 +31,7 @@ module.exports = async (req, res) => {
 
   let body;
   try {
-    body = JSON.parse(req.body || "{}");
+    body = await parseRequestBody(req);
   } catch {
     res.status(400).json({ ok: false, error: "Cuerpo inválido" });
     return;

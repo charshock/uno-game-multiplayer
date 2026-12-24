@@ -101,9 +101,11 @@ export function createInitialGameState(players, deck) {
   const shuffledDeck = shuffle(deck);
   const { topCard, remainingDeck } = drawInitialTopCard(shuffledDeck);
 
+  // Repartir desde remainingDeck (no shuffledDeck) para que la carta superior
+  // del descarte no quede duplicada en la mano de un jugador.
   const playersWithHand = players.map((player, index) => ({
     ...player,
-    hand: shuffledDeck.slice(index * INITIAL_HAND_SIZE, (index + 1) * INITIAL_HAND_SIZE),
+    hand: remainingDeck.slice(index * INITIAL_HAND_SIZE, (index + 1) * INITIAL_HAND_SIZE),
     hasUnoDeclared: false,
     reaction: "none",
   }));

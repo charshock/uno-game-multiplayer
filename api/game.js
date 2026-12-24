@@ -1,6 +1,7 @@
 // Endpoints consolidados de juego UNO: state, play, draw, turn, uno, penalty, color, poll
 // Todas las rutas /api/game/* se dirigen aquí mediante vercel.json
 const { getRoom, setRoom } = require("../shared/game-state");
+const { parseRequestBody } = require("../shared/parse-body");
 const {
   validatePlayCard, applyCardPlay,
   validateDrawCard, applyDrawCard,
@@ -28,17 +29,7 @@ function addEvent(room, type, playerId, payload) {
   };
 }
 
-function parseBody(req) {
-  return new Promise((resolve, reject) => {
-    let body = "";
-    req.on("data", (chunk) => { body += chunk; });
-    req.on("end", () => {
-      try { resolve(JSON.parse(body || "{}")); }
-      catch (e) { reject(new Error("Cuerpo inválido")); }
-    });
-    req.on("error", reject);
-  });
-}
+const parseBody = parseRequestBody;
 
 function getPath(req) {
   const url = req.url || "";

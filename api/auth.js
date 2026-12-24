@@ -1,18 +1,9 @@
 // Endpoint consolidado de autenticación: validate
+const { parseRequestBody } = require("../shared/parse-body");
 const MAX_USERNAME_LENGTH = 32;
 const USERNAME_PATTERN = /^[a-zA-Z0-9áéíóúñüÁÉÍÓÚÑÜ _\-]+$/;
 
-function parseBody(req) {
-  return new Promise((resolve, reject) => {
-    let body = "";
-    req.on("data", (chunk) => { body += chunk; });
-    req.on("end", () => {
-      try { resolve(JSON.parse(body || "{}")); }
-      catch (e) { reject(new Error("Cuerpo inválido")); }
-    });
-    req.on("error", reject);
-  });
-}
+const parseBody = parseRequestBody;
 
 function getPath(req) {
   const url = req.url || "";

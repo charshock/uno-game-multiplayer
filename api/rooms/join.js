@@ -2,6 +2,7 @@
 // POST /api/rooms/join  body: { roomId: string, username: string }
 // El servidor genera playerId; el cliente no debe proveerlo.
 const { getRoom, setRoom } = require("../../shared/game-state");
+const { parseRequestBody } = require("../../shared/parse-body");
 const MAX_PLAYERS = 4;
 
 function generatePlayerId() {
@@ -21,7 +22,7 @@ module.exports = async (req, res) => {
 
   let body;
   try {
-    body = JSON.parse(req.body || "{}");
+    body = await parseRequestBody(req);
   } catch {
     res.status(400).json({ ok: false, error: "Cuerpo inválido" });
     return;

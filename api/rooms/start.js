@@ -2,6 +2,7 @@
 // POST /api/rooms/start  body: { roomId: string, playerId: string }
 const { getRoom, setRoom } = require("../../shared/game-state");
 const { generateDeck, shuffle, drawInitialTopCard, createInitialGameState } = require("../../shared/rules");
+const { parseRequestBody } = require("../../shared/parse-body");
 
 module.exports = async (req, res) => {
   if (req.method === "OPTIONS") {
@@ -16,7 +17,7 @@ module.exports = async (req, res) => {
 
   let body;
   try {
-    body = JSON.parse(req.body || "{}");
+    body = await parseRequestBody(req);
   } catch {
     res.status(400).json({ ok: false, error: "Cuerpo inválido" });
     return;
@@ -63,6 +64,9 @@ module.exports = async (req, res) => {
   const updatedRoom = {
     ...room,
     status: "playing",
+    // Sincronizar room.players con las manos generadas en gameState.players,
+    // para que los endpoints de juego (state, play, draw, etc.) lean las manos correctas.
+    players: gameState.players,
     gameState,
     events: [
       ...(room.events || []),
