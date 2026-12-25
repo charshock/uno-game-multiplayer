@@ -52,10 +52,13 @@ export function useUnoGame(initialPlayers: Player[], myPlayerId?: string) {
   /* ----- polling de estado desde el servidor ----- */
 
   const fetchState = useCallback(async () => {
-    notFoundCountRef.current = 0
     try {
       const data = await getGameState(room.roomId, myPlayerIdRef.current)
       if (!data.ok) return
+
+      // Éxito: resetear contador de fallos consecutivos y limpiar errores previos
+      notFoundCountRef.current = 0
+      setError(null)
 
       // Guardia defensiva: validar que players sea un array antes de mapear
       const currentPlayers = Array.isArray(room.players) ? room.players : []
@@ -98,15 +101,18 @@ export function useUnoGame(initialPlayers: Player[], myPlayerId?: string) {
         }
       }
     } catch (err: any) {
-      // 404 significa que la sala aún no está sincronizada en el servidor
-      // (modo CPU sin sala previa o creación reciente). No es error catastrófico:
-      // la UI local ya tiene status 'waiting', así que solo silencia y deja que
-      // el polling siga intentando. Tras 3 intentos seguidos con 404, la sala
-      // realmente no existe: se marca roomNotFound para que el componente
-      // limpie la sesión y redirija.
-      if (err.status === 404) {
+      // 503 con retryable: degradación temporal del servidor (Redis en cooldown).
+      // No es error de sala inexistente: mostrar reconectando y seguir polling
+      // sin contar fallos ni limpiar la sesión.
+      if (err.status === 503 && err.retryable === true) {
+        setError('Reconectando con la sala...')
+        return
+      }
+      // 404 real: notFound:true, o 404 sin retryable (compatibilidad transitoria
+      // antes de que el servidor envíe retryable en todos los caminos).
+      if (err.status === 404 && (err.notFound === true || err.retryable !== true)) {
         notFoundCountRef.current += 1
-        if (notFoundCountRef.current >= 3) {
+        if (notFoundCountRef.current >= 6) {
           setRoomNotFound(true)
         }
         return
@@ -138,9 +144,13 @@ export function useUnoGame(initialPlayers: Player[], myPlayerId?: string) {
       setRoom((prev) => ({ ...prev, status: 'playing', gameState: data.gameState, players: data.players || prev.players }))
       await fetchState()
     } catch (err: any) {
-      // 404 al iniciar: la sala no existe en el servidor. Marcar para que el
-      // componente limpie la sesión y redirija al crear/unirse de nuevo.
-      if (err.status === 404) {
+      // 503 con retryable: degradación temporal, no marcar sala como perdida.
+      if (err.status === 503 && err.retryable === true) {
+        setError('Reconectando con la sala...')
+        return
+      }
+      // 404 real: la sala no existe en el servidor.
+      if (err.status === 404 && (err.notFound === true || err.retryable !== true)) {
         setRoomNotFound(true)
         return
       }

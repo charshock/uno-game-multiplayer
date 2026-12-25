@@ -72,9 +72,15 @@ export default function Lobby() {
         setError('La respuesta del servidor no es válida')
       }
     } catch (err: any) {
-      if (err.status === 404) {
+      // 503 con retryable: degradación temporal, seguir polling sin contar.
+      if (err.status === 503 && err.retryable === true) {
+        setError('Reconectando con la sala...')
+        return
+      }
+      // 404 real: notFound:true, o 404 sin retryable (compat transitoria).
+      if (err.status === 404 && (err.notFound === true || err.retryable !== true)) {
         notFoundCountRef.current += 1
-        if (notFoundCountRef.current >= 3) {
+        if (notFoundCountRef.current >= 6) {
           setRoomNotFound(true)
           setError('Esta sala ya no existe. Creá una nueva o uníte a otra.')
         }
@@ -120,9 +126,15 @@ export default function Lobby() {
             )
           }
         } catch (err: any) {
-          if (err.status === 404) {
-            // Sala no sincronizada aún: intentar unirse de nuevo. Si también da 404,
-            // la sala realmente no existe.
+          // 503 con retryable: degradación temporal, seguir polling.
+          if (err.status === 503 && err.retryable === true) {
+            setError('Reconectando con la sala...')
+            return
+          }
+          // 404 real: notFound:true, o 404 sin retryable (compat transitoria).
+          // Sala no sincronizada aún: intentar unirse de nuevo. Si también da 404 real,
+          // la sala realmente no existe.
+          if (err.status === 404 && (err.notFound === true || err.retryable !== true)) {
             try {
               const pid = `p-${Math.random().toString(36).slice(2, 9)}`
               const res = await joinRoom(roomCode, pid, getClientId())
@@ -134,7 +146,12 @@ export default function Lobby() {
                 setError('Esta sala ya no existe. Creá una nueva o uníte a otra.')
               }
             } catch (joinErr: any) {
-              if (joinErr.status === 404) {
+              // 503 en el reintento: no marcar como perdida, seguir polling.
+              if (joinErr.status === 503 && joinErr.retryable === true) {
+                setError('Reconectando con la sala...')
+                return
+              }
+              if (joinErr.status === 404 && (joinErr.notFound === true || joinErr.retryable !== true)) {
                 setRoomNotFound(true)
                 setError('Esta sala ya no existe. Creá una nueva o uníte a otra.')
               } else {
@@ -164,6 +181,17 @@ export default function Lobby() {
         }
       } catch (err: any) {
         if (ac.signal.aborted) return
+        // 503 con retryable: degradación temporal, no marcar como perdida.
+        if (err.status === 503 && err.retryable === true) {
+          setError('Reconectando con la sala...')
+          return
+        }
+        // 404 real: notFound:true, o 404 sin retryable (compat transitoria).
+        if (err.status === 404 && (err.notFound === true || err.retryable !== true)) {
+          setRoomNotFound(true)
+          setError('Esta sala ya no existe. Creá una nueva o uníte a otra.')
+          return
+        }
         setError(err.message || 'No se pudo unirse a la sala')
       } finally {
         if (abortRef.current === ac) abortRef.current = null
@@ -195,12 +223,19 @@ export default function Lobby() {
       )
       const data = await res.json()
       if (!data.ok) {
-        if (res.status === 404) {
+        // 503 con retryable: degradación temporal, no marcar sala como perdida.
+        if (res.status === 503 && data.retryable === true) {
+          setError('Reconectando con la sala...')
+          setStartLoading(false)
+          return
+        }
+        // 404 real: notFound:true, o 404 sin retryable (compat transitoria).
+        if (res.status === 404 && (data.notFound === true || data.retryable !== true)) {
           setRoomNotFound(true)
           setError('Esta sala ya no existe. Creá una nueva o uníte a otra.')
-        } else {
-          setError(data.error || 'No se pudo iniciar la partida')
+          return
         }
+        setError(data.error || 'No se pudo iniciar la partida')
         return
       }
       setStarted(true)

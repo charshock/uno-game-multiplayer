@@ -50,6 +50,8 @@ async function request(path, body) {
   const err = await res.json().catch(() => ({}));
   const error = new Error(err.error || `Error ${res.status}`);
   error.status = res.status;
+  error.retryable = err.retryable;
+  error.notFound = err.notFound;
   throw error;
 }
 
@@ -72,6 +74,8 @@ async function requestGet(path) {
   const err = await res.json().catch(() => ({}));
   const error = new Error(err.error || `Error ${res.status}`);
   error.status = res.status;
+  error.retryable = err.retryable;
+  error.notFound = err.notFound;
   throw error;
 }
 
