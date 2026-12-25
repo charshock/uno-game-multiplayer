@@ -79,13 +79,14 @@ async function requestGet(path) {
   throw error;
 }
 
-/* Salas — el servidor genera roomId y playerId; el cliente solo envía username */
-export function createRoom(username) {
-  return request("/rooms/create", { username });
+/* Salas — el servidor genera roomId y playerId; el cliente solo envía username.
+   create acepta clientId opcional para reentrada idempotente del creador. */
+export function createRoom(username, clientId) {
+  return request("/rooms/create", { username, clientId: clientId || getClientId() });
 }
 
-export function joinRoom(roomId, username, clientId) {
-  return request("/rooms/join", { roomId, username, clientId: clientId || getClientId() });
+export function joinRoom(roomId, username, clientId, playerId) {
+  return request("/rooms/join", { roomId, username, clientId: clientId || getClientId(), playerId });
 }
 
 /* Iniciar partida — solo el creador, validado server-side */

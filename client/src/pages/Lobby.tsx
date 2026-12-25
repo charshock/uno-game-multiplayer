@@ -68,7 +68,7 @@ export default function Lobby() {
     for (;;) {
       attempts += 1
       try {
-        const res = await joinRoom(roomCode, name, clientId)
+        const res = await joinRoom(roomCode, name, clientId, playerId)
         if (res.ok) return res
         if (res.retryable === true && attempts < JOIN_MAX_RETRIES) {
           await sleep(RETRY_BASE_MS * attempts)
@@ -83,7 +83,7 @@ export default function Lobby() {
         throw err
       }
     }
-  }, [roomCode, name, clientId])
+  }, [roomCode, name, clientId, playerId])
 
   const fetchPlayers = useCallback(async () => {
     if (!roomCode || !playerId) return

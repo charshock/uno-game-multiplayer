@@ -45,7 +45,7 @@ export default function JoinRoom() {
       for (;;) {
         attempts += 1
         try {
-          data = await apiJoinRoom(code.toUpperCase(), pid, getClientId())
+          data = await apiJoinRoom(code.toUpperCase(), playerName || 'Jugador', getClientId())
           if (ac.signal.aborted) return
           if (data.ok) {
             joined = true
