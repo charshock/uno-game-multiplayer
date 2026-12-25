@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from 'react'
+import React, { useState, useCallback, useEffect } from 'react'
 import { useSearchParams, useNavigate } from 'react-router-dom'
 import { useUnoGame } from '../hooks/useUnoGame'
 import { GameTable } from '../components/GameTable'
@@ -45,7 +45,7 @@ export default function Game() {
     isMyTurn,
     hasUnoButton,
     fetchState,
-  } = useUnoGame(initialPlayer)
+  } = useUnoGame([initialPlayer])
 
   // Guardia defensiva: room puede venir sin players o players no ser un array (modo CPU sin sala previa)
   const safePlayers = room && Array.isArray(room.players) ? room.players : [initialPlayer]
