@@ -426,6 +426,89 @@ async function main() {
     assert(Date.now() - after < 5000, `lastActivityAt debe quedar fresco tras la mutación (delta ${Date.now() - after}ms)`);
   });
 
+  console.log("=== Test 11: poll saneado (alcanzable + seguridad) ===");
+  await runTest("poll: 200 (antes 405), sin manos ajenas ni carta robada", async () => {
+    const resCreate = makeRes();
+    await createHandler(makeReqObj({ username: "Anfitrion" }), resCreate);
+    const { roomId, playerId: creatorId } = resCreate.lastJson();
+    const resJoin = makeRes();
+    await joinHandler(makeReqObj({ roomId, username: "Beto" }), resJoin);
+    const guestId = resJoin.lastJson().playerId;
+    await startHandler(makeReqObj({ roomId, playerId: creatorId }), makeRes());
+
+    // Activar penalidad de robo (regla del juego: solo se roba con drawPenalty > 0)
+    const roomPre = await gs.getRoom(roomId);
+    roomPre.gameState.drawPenalty = 1;
+    await gs.setRoom(roomId, roomPre);
+
+    // A (jugador corriente) roba: la respuesta SÍ lleva la carta (es suya)
+    const resDraw = makeRes();
+    await gameHandler(makeReqObj({ roomId, playerId: creatorId }, "POST", "/api/game/draw"), resDraw);
+    assert(resDraw.lastStatus() === 200, `draw debe dar 200, obtuve ${resDraw.lastStatus()} (${JSON.stringify(resDraw.lastJson())})`);
+    const drawnCard = resDraw.lastJson().drawnCard;
+    assert(drawnCard && drawnCard.id, "draw debe devolver la carta robada al que roba");
+
+    // B (no robó) hace poll: NO debe ver la carta robada ni la mano de A
+    const resPollB = makeRes();
+    await gameHandler(makeReqObj(null, "GET", `/api/game/poll?roomId=${roomId}&playerId=${guestId}&lastEventId=0`, { roomId, playerId: guestId, lastEventId: "0" }), resPollB);
+    assert(resPollB.lastStatus() === 200, `poll debe dar 200 (antes devolvía 405), obtuve ${resPollB.lastStatus()}`);
+    const pollB = resPollB.lastJson();
+
+    // Jugadores seguros: handSize sí, hand no
+    assert(Array.isArray(pollB.players) && pollB.players.length === 2, "poll debe traer 2 jugadores");
+    for (const p of pollB.players) {
+      assert(p.hand === undefined, `players no debe incluir la mano de ${p.username}`);
+      assert(typeof p.handSize === "number", "players debe incluir handSize");
+    }
+
+    // gameState seguro: sin manos ni mazo restante
+    assert(pollB.gameState && typeof pollB.gameState.deckSize === "number", "gameState debe incluir deckSize");
+    assert(!("players" in pollB.gameState), "gameState no debe incluir 'players' (manos de todos)");
+    assert(!("deck" in pollB.gameState), "gameState no debe incluir 'deck' (mazo restante)");
+
+    // Evento cardDrawn redactado: se sabe QUE robó, no QUÉ robó
+    const drawEvent = pollB.events.find((e) => e.type === "cardDrawn");
+    assert(drawEvent, "debe existir el evento cardDrawn");
+    assert(drawEvent.payload.drawnCard === null, "cardDrawn no debe revelar la carta robada");
+
+    // Fuga total: ningún id de carta de A (incluida la robada) en la respuesta de B.
+    // Los ids son c0..c107: se comparan entre comillas para evitar falsos
+    // parciales ("c1" es substring de "c10").
+    const pollBStr = JSON.stringify(pollB);
+    const roomRaw = await gs.getRoom(roomId);
+    const aHand = roomRaw.players.find((p) => p.playerId === creatorId).hand;
+    assert(aHand.length === 8, `la mano de A debe tener 8 cartas tras robar, tiene ${aHand.length}`);
+    for (const c of aHand) {
+      assert(!pollBStr.includes(`"${c.id}"`), `fuga: la carta ${c.id} de A aparece en la respuesta de B`);
+    }
+
+    // myHand de B: su propia mano (7 cartas, intacta)
+    assert(Array.isArray(pollB.myHand) && pollB.myHand.length === 7, "myHand de B debe ser su propia mano (7 cartas)");
+
+    // A hace poll: su myHand SÍ incluye la carta robada (es legítimo, es suya)
+    const resPollA = makeRes();
+    await gameHandler(makeReqObj(null, "GET", `/api/game/poll?roomId=${roomId}&playerId=${creatorId}&lastEventId=0`, { roomId, playerId: creatorId, lastEventId: "0" }), resPollA);
+    const pollA = resPollA.lastJson();
+    assert(resPollA.lastStatus() === 200, "poll de A debe dar 200");
+    assert(pollA.myHand.some((c) => c.id === drawnCard.id), "myHand de A debe incluir la carta que robó");
+    assert(pollA.lastEventId >= 1, "lastEventId debe avanzarse");
+  });
+
+  await runTest("poll: validaciones 400/403/404", async () => {
+    const resCreate = makeRes();
+    await createHandler(makeReqObj({ username: "Anfitrion" }), resCreate);
+    const { roomId } = resCreate.lastJson();
+    const r1 = makeRes();
+    await gameHandler(makeReqObj(null, "GET", `/api/game/poll?roomId=${roomId}`, { roomId }), r1);
+    assert(r1.lastStatus() === 400, `sin playerId debe dar 400, obtuve ${r1.lastStatus()}`);
+    const r2 = makeRes();
+    await gameHandler(makeReqObj(null, "GET", `/api/game/poll?roomId=${roomId}&playerId=p-inexistente&lastEventId=0`, { roomId, playerId: "p-inexistente", lastEventId: "0" }), r2);
+    assert(r2.lastStatus() === 403, `no-miembro debe dar 403, obtuve ${r2.lastStatus()}`);
+    const r3 = makeRes();
+    await gameHandler(makeReqObj(null, "GET", `/api/game/poll?roomId=ZZZZZZ&playerId=p-x&lastEventId=0`, { roomId: "ZZZZZZ", playerId: "p-x", lastEventId: "0" }), r3);
+    assert(r3.lastStatus() === 404, `sala inexistente debe dar 404, obtuve ${r3.lastStatus()}`);
+  });
+
   console.log("\n=== Resumen ===");
   if (process.exitCode) {
     console.log("HAY FALLOS");

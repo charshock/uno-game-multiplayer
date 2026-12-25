@@ -37,6 +37,52 @@ function addEvent(room, type, playerId, payload) {
 
 const parseBody = parseRequestBody;
 
+// ---- Proyecciones seguras compartidas por state y poll ----
+// Criterio único: los clientes nunca reciben las manos ajenas ni el mazo
+// restante; solo información pública (topCard, tamanos, turno, UNO pendiente).
+
+// Jugadores seguros: datos públicos + handSize. La mano de cada jugador viaja
+// solo en `myHand` (la suya propia) en la respuesta de state/poll.
+function buildSafePlayers(players) {
+  return (players || []).map((p) => ({
+    playerId: p.playerId,
+    username: p.username,
+    isCreator: p.isCreator,
+    handSize: (p.hand || []).length,
+    hasUnoDeclared: p.hasUnoDeclared,
+    reaction: p.reaction,
+  }));
+}
+
+// gameState seguro: sin `players` (manos de todos) ni `deck` (mazo restante).
+function buildSafeGameState(gameState) {
+  if (!gameState) return null;
+  return {
+    currentPlayerId: gameState.currentPlayerId,
+    direction: gameState.direction,
+    topCard: gameState.topCard,
+    deckSize: gameState.deck.length,
+    discardPileSize: gameState.discardPile.length,
+    unoRequired: gameState.unoRequired,
+    drawPenalty: gameState.drawPenalty,
+    winnerId: gameState.winnerId,
+  };
+}
+
+// Eventos seguros para poll: el evento cardDrawn NO debe revelar qué carta se
+// robó (información oculta: solo quien roba la conoce). Se conserva el aviso
+// público de "X robó una carta" con drawnCard: null. El resto de payloads es
+// público por naturaleza (carta jugada -> descarte visible, color elegido,
+// turno, penalidad).
+function buildSafeEvents(events) {
+  return (events || []).map((e) => {
+    if (e && e.type === "cardDrawn" && e.payload && e.payload.drawnCard) {
+      return { ...e, payload: { ...e.payload, drawnCard: null } };
+    }
+    return e;
+  });
+}
+
 function getPath(req) {
   const url = req.url || "";
   const base = url.split("?")[0];
@@ -88,26 +134,8 @@ module.exports = withErrorHandling(async (req, res) => {
       res.status(403).json({ ok: false, error: "No eres parte de esta sala" });
       return;
     }
-    const safePlayers = room.players.map((p) => ({
-      playerId: p.playerId,
-      username: p.username,
-      isCreator: p.isCreator,
-      handSize: p.hand.length,
-      hasUnoDeclared: p.hasUnoDeclared,
-      reaction: p.reaction,
-    }));
-    const safeState = room.gameState
-      ? {
-          currentPlayerId: room.gameState.currentPlayerId,
-          direction: room.gameState.direction,
-          topCard: room.gameState.topCard,
-          deckSize: room.gameState.deck.length,
-          discardPileSize: room.gameState.discardPile.length,
-          unoRequired: room.gameState.unoRequired,
-          drawPenalty: room.gameState.drawPenalty,
-          winnerId: room.gameState.winnerId,
-        }
-      : null;
+    const safePlayers = buildSafePlayers(room.players);
+    const safeState = buildSafeGameState(room.gameState);
     // RESUME: si la sala está "playing" y el playerId sigue en la sala, esta
     // respuesta ES el punto de reentrada: incluye miHand y el gameState completo
     // (oculto a rivales) para que el cliente vuelva a la partida sin join.
@@ -123,6 +151,84 @@ module.exports = withErrorHandling(async (req, res) => {
       lastActivityAt: room.lastActivityAt || room.createdAt || null,
       stale: isRoomStale(room),
     });
+    return;
+  }
+
+  // ---------- GET /api/game/poll ----------
+  // Sincronización incremental: devuelve solo los eventos nuevos desde
+  // lastEventId (long-polling hasta 25s si no hay eventos). Esta sección debe
+  // estar ANTES del gate de "solo POST" de abajo: estaba después y el endpoint
+  // respondía 405 (código muerto). Respuesta sanitizada con el mismo criterio
+  // que state: myHand propio, players con handSize (nunca manos ajenas),
+  // gameState sin manos ni mazo, y eventos cardDrawn sin la carta robada.
+  if (path === "poll" && req.method === "GET") {
+    const { roomId: qRoomId, playerId: qPlayerId, lastEventId } = req.query || {};
+    if (!qRoomId || typeof qRoomId !== "string") {
+      res.status(400).json({ ok: false, error: "roomId requerido" });
+      return;
+    }
+    if (!qPlayerId || typeof qPlayerId !== "string") {
+      res.status(400).json({ ok: false, error: "playerId requerido" });
+      return;
+    }
+    const fromEventId = parseInt(lastEventId || "0", 10);
+    if (isNaN(fromEventId) || fromEventId < 0) {
+      res.status(400).json({ ok: false, error: "lastEventId inválido" });
+      return;
+    }
+    const room = await getRoom(qRoomId);
+    if (!room) {
+      res.status(404).json({ ok: false, error: "Sala no encontrada" });
+      return;
+    }
+    const qPlayer = room.players.find((p) => p.playerId === qPlayerId);
+    if (!qPlayer) {
+      res.status(403).json({ ok: false, error: "No eres parte de esta sala" });
+      return;
+    }
+
+    const buildPollResponse = (currentRoom, playerId, events) => {
+      const maxEventId = events.length > 0 ? Math.max(...events.map((e) => e.id)) : fromEventId;
+      const playerNow = currentRoom.players.find((p) => p.playerId === playerId);
+      return {
+        ok: true,
+        roomId: qRoomId,
+        lastEventId: maxEventId,
+        events,
+        status: currentRoom.status,
+        gameState: buildSafeGameState(currentRoom.gameState),
+        players: buildSafePlayers(currentRoom.players),
+        myHand: playerNow ? playerNow.hand || [] : [],
+        lastActivityAt: currentRoom.lastActivityAt || currentRoom.createdAt || null,
+        stale: isRoomStale(currentRoom),
+      };
+    };
+
+    const newEvents = buildSafeEvents((room.events || []).filter((e) => e.id > fromEventId));
+    if (newEvents.length > 0) {
+      return res.status(200).json(buildPollResponse(room, qPlayerId, newEvents));
+    }
+
+    // Long polling: esperar eventos nuevos hasta 25s (204 si expira).
+    const LONG_POLL_TIMEOUT_MS = 25000;
+    const POLL_INTERVAL_MS = 1000;
+    const startTime = Date.now();
+    const checkInterval = setInterval(async () => {
+      const currentRoom = await getRoom(qRoomId);
+      if (!currentRoom) {
+        clearInterval(checkInterval);
+        return res.status(404).json({ ok: false, error: "Sala no encontrada" });
+      }
+      const latestEvents = buildSafeEvents((currentRoom.events || []).filter((e) => e.id > fromEventId));
+      if (latestEvents.length > 0) {
+        clearInterval(checkInterval);
+        return res.status(200).json(buildPollResponse(currentRoom, qPlayerId, latestEvents));
+      }
+      if (Date.now() - startTime >= LONG_POLL_TIMEOUT_MS) {
+        clearInterval(checkInterval);
+        return res.status(204).end();
+      }
+    }, POLL_INTERVAL_MS);
     return;
   }
 
@@ -285,59 +391,6 @@ module.exports = withErrorHandling(async (req, res) => {
     const roomWithEvent = addEvent(updatedRoom, "colorChosen", playerId, { color });
     await setRoom(roomId, roomWithEvent);
     res.status(200).json({ ok: true, roomId, topCard: updatedRoom.gameState.topCard, message: "Color elegido" });
-    return;
-  }
-
-  // ---------- GET /api/game/poll ----------
-  if (path === "poll" && req.method === "GET") {
-    const { roomId: qRoomId, playerId: qPlayerId, lastEventId } = req.query || {};
-    if (!qRoomId || typeof qRoomId !== "string") {
-      res.status(400).json({ ok: false, error: "roomId requerido" });
-      return;
-    }
-    if (!qPlayerId || typeof qPlayerId !== "string") {
-      res.status(400).json({ ok: false, error: "playerId requerido" });
-      return;
-    }
-    const fromEventId = parseInt(lastEventId || "0", 10);
-    if (isNaN(fromEventId) || fromEventId < 0) {
-      res.status(400).json({ ok: false, error: "lastEventId inválido" });
-      return;
-    }
-    const room = await getRoom(qRoomId);
-    if (!room) {
-      res.status(404).json({ ok: false, error: "Sala no encontrada" });
-      return;
-    }
-    const qPlayer = room.players.find((p) => p.playerId === qPlayerId);
-    if (!qPlayer) {
-      res.status(403).json({ ok: false, error: "No eres parte de esta sala" });
-      return;
-    }
-    const events = room.events || [];
-    const newEvents = events.filter((e) => e.id > fromEventId);
-    if (newEvents.length > 0) {
-      const maxEventId = Math.max(...newEvents.map((e) => e.id));
-      return res.status(200).json({ ok: true, roomId: qRoomId, lastEventId: maxEventId, events: newEvents, status: room.status, gameState: room.gameState, players: room.players });
-    }
-    const LONG_POLL_TIMEOUT_MS = 25000;
-    const POLL_INTERVAL_MS = 1000;
-    const startTime = Date.now();
-    const checkInterval = setInterval(async () => {
-      const currentRoom = await getRoom(qRoomId);
-      if (!currentRoom) { clearInterval(checkInterval); return res.status(404).json({ ok: false, error: "Sala no encontrada" }); }
-      const currentEvents = currentRoom.events || [];
-      const latestEvents = currentEvents.filter((e) => e.id > fromEventId);
-      if (latestEvents.length > 0) {
-        clearInterval(checkInterval);
-        const maxEventId = Math.max(...latestEvents.map((e) => e.id));
-        return res.status(200).json({ ok: true, roomId: qRoomId, lastEventId: maxEventId, events: latestEvents, status: currentRoom.status, gameState: currentRoom.gameState, players: currentRoom.players });
-      }
-      if (Date.now() - startTime >= LONG_POLL_TIMEOUT_MS) {
-        clearInterval(checkInterval);
-        return res.status(204).end();
-      }
-    }, POLL_INTERVAL_MS);
     return;
   }
 
