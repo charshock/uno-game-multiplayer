@@ -12,6 +12,7 @@ const {
   validateDeclareUno, applyDeclareUno,
   applyUnoPenalty,
   applyChooseColor,
+  getActiveColor,
 } = require("../shared/rules");
 
 // Agrega un evento y sella la actividad de la sala. TODA mutación del juego
@@ -114,7 +115,7 @@ module.exports = withErrorHandling(async (req, res) => {
       return;
     }
     const safePlayers = buildSafePlayers(room.players);
-    const safeState = buildSafeGameState(room.gameState);
+    const safeState = buildSafeGameState(room.gameState, room.events);
     // RESUME: si la sala está "playing" y el playerId sigue en la sala, esta
     // respuesta ES el punto de reentrada: incluye miHand y el gameState completo
     // (oculto a rivales) para que el cliente vuelva a la partida sin join.
@@ -175,7 +176,7 @@ module.exports = withErrorHandling(async (req, res) => {
         lastEventId: maxEventId,
         events,
         status: currentRoom.status,
-        gameState: buildSafeGameState(currentRoom.gameState),
+        gameState: buildSafeGameState(currentRoom.gameState, currentRoom.events),
         players: buildSafePlayers(currentRoom.players),
         myHand: playerNow ? playerNow.hand || [] : [],
         lastActivityAt: currentRoom.lastActivityAt || currentRoom.createdAt || null,
@@ -268,7 +269,11 @@ module.exports = withErrorHandling(async (req, res) => {
     if (!(await persistRoomOrFail(res, roomId, roomWithEvent))) return;
     res.status(200).json({
       ok: true, roomId, currentPlayerId: updatedRoom.gameState.currentPlayerId,
-      topCard: updatedRoom.gameState.topCard, penaltyCards, unoRequired,
+      topCard: updatedRoom.gameState.topCard,
+      // Color vigente tras la jugada (si era comodín, el elegido): el cliente
+      // pinta el círculo de color activo desde acá sin deducir nada.
+      activeColor: getActiveColor(updatedRoom.gameState, updatedRoom.events),
+      penaltyCards, unoRequired,
       winnerId: updatedRoom.gameState.winnerId, message: "Carta jugada",
     });
     return;
@@ -369,7 +374,7 @@ module.exports = withErrorHandling(async (req, res) => {
     const updatedRoom = applyChooseColor(room, playerId, color);
     const roomWithEvent = addEvent(updatedRoom, "colorChosen", playerId, { color });
     if (!(await persistRoomOrFail(res, roomId, roomWithEvent))) return;
-    res.status(200).json({ ok: true, roomId, topCard: updatedRoom.gameState.topCard, message: "Color elegido" });
+    res.status(200).json({ ok: true, roomId, topCard: updatedRoom.gameState.topCard, activeColor: getActiveColor(updatedRoom.gameState, updatedRoom.events), message: "Color elegido" });
     return;
   }
 

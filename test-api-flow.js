@@ -647,6 +647,190 @@ async function main() {
     assert(resBad.lastJson().error === "clientId inválido", "mensaje de clientId inválido");
   });
 
+  // Helper: partida de 2 jugadores ya iniciada (turno del creador salvo cambio).
+  async function setupPlayingGame(nameA, nameB) {
+    const resCreate = makeRes();
+    await createHandler(makeReqObj({ username: nameA }), resCreate);
+    const { roomId, playerId: creatorId } = resCreate.lastJson();
+    const resJoin = makeRes();
+    await joinHandler(makeReqObj({ roomId, username: nameB }), resJoin);
+    const guestId = resJoin.lastJson().playerId;
+    await startHandler(makeReqObj({ roomId, playerId: creatorId }), makeRes());
+    return { roomId, creatorId, guestId };
+  }
+
+  const COLORS4 = ["red", "yellow", "green", "blue"];
+
+  console.log("=== Test 14: robo clásico (libre solo sin jugada legal; +2/+4 forzoso) ===");
+  await runTest("draw libre: sin jugada legal -> 200 con carta; segundo robo en el turno -> 400", async () => {
+    const { roomId, creatorId } = await setupPlayingGame("Ana14", "Beto14");
+    const room = await gs.getRoom(roomId);
+    const top = room.gameState.topCard;
+    // Mano SIN jugada legal: colores distintos al de la superior y valores
+    // distintos, sin comodines (un comodín siempre sería jugable).
+    const otherColor = COLORS4.find((c) => c !== top.color);
+    const otherColor2 = COLORS4.find((c) => c !== top.color && c !== otherColor);
+    const v1 = top.value === "9" ? "8" : "9";
+    const v2 = top.value === "7" ? "6" : "7";
+    room.players = room.players.map((p) =>
+      p.playerId === creatorId
+        ? {
+            ...p,
+            hand: [
+              { id: "t14a1", color: otherColor, value: v1, ownerId: creatorId },
+              { id: "t14a2", color: otherColor2, value: v2, ownerId: creatorId },
+            ],
+          }
+        : p
+    );
+    room.gameState.drawPenalty = 0;
+    room.gameState.drewThisTurn = false;
+    room.gameState.currentPlayerId = creatorId;
+    await gs.setRoom(roomId, room);
+
+    const deckBefore = room.gameState.deck.length;
+    const resDraw = makeRes();
+    await gameHandler(makeReqObj({ roomId, playerId: creatorId }, "POST", "/api/game/draw"), resDraw);
+    assert(resDraw.lastStatus() === 200, `sin jugada legal el robo debe dar 200, obtuve ${resDraw.lastStatus()} (${JSON.stringify(resDraw.lastJson())})`);
+    const body = resDraw.lastJson();
+    assert(body.drawnCard && body.drawnCard.id, "debe devolver la carta robada");
+    const roomAfter = await gs.getRoom(roomId);
+    const handAfter = roomAfter.players.find((p) => p.playerId === creatorId).hand;
+    assert(handAfter.length === 3, `la mano debe crecer a 3, tiene ${handAfter.length}`);
+    assert(roomAfter.gameState.deck.length === deckBefore - 1, "el mazo debe decrementar en 1");
+    assert(roomAfter.gameState.drewThisTurn === true, "debe marcarse drewThisTurn");
+
+    // Segundo robo en el mismo turno: rechazado (aunque la carta robada
+    // hubiera salido jugable, el turno ya se consumió).
+    const resDraw2 = makeRes();
+    await gameHandler(makeReqObj({ roomId, playerId: creatorId }, "POST", "/api/game/draw"), resDraw2);
+    assert(resDraw2.lastStatus() === 400, `segundo robo en el mismo turno debe dar 400, obtuve ${resDraw2.lastStatus()}`);
+  });
+
+  await runTest("draw libre: con jugada legal -> 400; comodín en mano también bloquea (siempre hay jugada)", async () => {
+    const { roomId, creatorId } = await setupPlayingGame("Ana14b", "Beto14b");
+    const room = await gs.getRoom(roomId);
+    const top = room.gameState.topCard;
+    // Jugable: mismo color que la carta superior.
+    const playable = { id: "t14b1", color: top.color, value: top.value === "9" ? "8" : "9", ownerId: creatorId };
+    room.players = room.players.map((p) => (p.playerId === creatorId ? { ...p, hand: [playable] } : p));
+    room.gameState.drawPenalty = 0;
+    room.gameState.drewThisTurn = false;
+    room.gameState.currentPlayerId = creatorId;
+    await gs.setRoom(roomId, room);
+
+    const resDraw = makeRes();
+    await gameHandler(makeReqObj({ roomId, playerId: creatorId }, "POST", "/api/game/draw"), resDraw);
+    assert(resDraw.lastStatus() === 400, `con jugada legal el robo debe dar 400, obtuve ${resDraw.lastStatus()}`);
+    assert(/jugable/i.test(resDraw.lastJson().error || ""), `el error debe mencionar carta jugable, obtuve '${resDraw.lastJson().error}'`);
+
+    // Solo un comodín en mano: siempre es jugable -> también 400.
+    const room2 = await gs.getRoom(roomId);
+    room2.players = room2.players.map((p) =>
+      p.playerId === creatorId ? { ...p, hand: [{ id: "t14b2", color: "wild", value: "wild", ownerId: creatorId }] } : p
+    );
+    await gs.setRoom(roomId, room2);
+    const resDraw2 = makeRes();
+    await gameHandler(makeReqObj({ roomId, playerId: creatorId }, "POST", "/api/game/draw"), resDraw2);
+    assert(resDraw2.lastStatus() === 400, `con comodín en mano el robo debe dar 400, obtuve ${resDraw2.lastStatus()}`);
+  });
+
+  await runTest("penalidad +2/+4: robo forzoso permitido con jugada legal (drawPenalty decrece; jugar sigue bloqueado)", async () => {
+    const { roomId, creatorId } = await setupPlayingGame("Ana14c", "Beto14c");
+    const room = await gs.getRoom(roomId);
+    const top = room.gameState.topCard;
+    const playable = { id: "t14c1", color: top.color, value: top.value === "9" ? "8" : "9", ownerId: creatorId };
+    room.players = room.players.map((p) => (p.playerId === creatorId ? { ...p, hand: [playable] } : p));
+    room.gameState.drawPenalty = 2;
+    room.gameState.drewThisTurn = false;
+    room.gameState.currentPlayerId = creatorId;
+    await gs.setRoom(roomId, room);
+
+    const resDraw = makeRes();
+    await gameHandler(makeReqObj({ roomId, playerId: creatorId }, "POST", "/api/game/draw"), resDraw);
+    assert(resDraw.lastStatus() === 200, `penalidad activa: robo debe dar 200, obtuve ${resDraw.lastStatus()}`);
+    const body = resDraw.lastJson();
+    assert(body.drawnCard && body.drawnCard.id, "debe devolver la carta de penalidad");
+    assert(body.drawPenalty === 1, `drawPenalty debe decrementar a 1, obtuve ${body.drawPenalty}`);
+
+    // Jugar sigue bloqueado hasta resolver la penalidad.
+    const resPlay = makeRes();
+    await gameHandler(makeReqObj({ roomId, playerId: creatorId, cardId: "t14c1" }, "POST", "/api/game/play"), resPlay);
+    assert(resPlay.lastStatus() === 400, `jugar con penalidad pendiente debe dar 400, obtuve ${resPlay.lastStatus()}`);
+  });
+
+  console.log("=== Test 15: activeColor (color vigente, también tras comodín) ===");
+  await runTest("state/poll/start exponen activeColor; play con comodín responde el color elegido", async () => {
+    const { roomId, creatorId } = await setupPlayingGame("Ana15", "Beto15");
+
+    // Estado inicial: la superior nunca es comodín (drawInitialTopCard), así
+    // que activeColor debe coincidir con su color.
+    const resState = makeRes();
+    await gameHandler(makeReqObj(null, "GET", `/api/game/state?roomId=${roomId}&playerId=${creatorId}`, { roomId, playerId: creatorId }), resState);
+    assert(resState.lastStatus() === 200, `state debe dar 200, obtuve ${resState.lastStatus()}`);
+    const s1 = resState.lastJson().gameState;
+    assert(typeof s1.activeColor === "string" && s1.activeColor !== "wild", `activeColor inicial debe ser un color real, obtuve '${s1.activeColor}'`);
+    assert(s1.activeColor === s1.topCard.color, "activeColor inicial debe coincidir con el color de la superior");
+
+    // Jugar un comodín eligiendo azul: la respuesta y el estado deben exponerlo.
+    // (El creador lleva una segunda carta: si jugara el comodín como única
+    // carta ganaría la partida y /color respondería 400.)
+    const room = await gs.getRoom(roomId);
+    room.players = room.players.map((p) =>
+      p.playerId === creatorId
+        ? {
+            ...p,
+            hand: [
+              { id: "w15", color: "wild", value: "wild", ownerId: creatorId },
+              { id: "x15", color: COLORS4.find((c) => c !== room.gameState.topCard.color), value: room.gameState.topCard.value === "9" ? "8" : "9", ownerId: creatorId },
+            ],
+          }
+        : p
+    );
+    room.gameState.currentPlayerId = creatorId;
+    room.gameState.drawPenalty = 0;
+    await gs.setRoom(roomId, room);
+    const resPlay = makeRes();
+    await gameHandler(makeReqObj({ roomId, playerId: creatorId, cardId: "w15", chosenColor: "blue" }, "POST", "/api/game/play"), resPlay);
+    assert(resPlay.lastStatus() === 200, `play de comodín debe dar 200, obtuve ${resPlay.lastStatus()} (${JSON.stringify(resPlay.lastJson())})`);
+    assert(resPlay.lastJson().activeColor === "blue", `la respuesta de play debe traer activeColor 'blue', obtuve '${resPlay.lastJson().activeColor}'`);
+    assert(resPlay.lastJson().topCard.color === "blue", "topCard tras comodín lleva el color elegido");
+
+    const resState2 = makeRes();
+    await gameHandler(makeReqObj(null, "GET", `/api/game/state?roomId=${roomId}&playerId=${creatorId}`, { roomId, playerId: creatorId }), resState2);
+    assert(resState2.lastJson().gameState.activeColor === "blue", "state debe exponer activeColor 'blue' tras el comodín");
+
+    const resPoll = makeRes();
+    await gameHandler(makeReqObj(null, "GET", `/api/game/poll?roomId=${roomId}&playerId=${creatorId}&lastEventId=0`, { roomId, playerId: creatorId, lastEventId: "0" }), resPoll);
+    assert(resPoll.lastStatus() === 200, `poll debe dar 200, obtuve ${resPoll.lastStatus()}`);
+    assert(resPoll.lastJson().gameState.activeColor === "blue", "poll debe exponer activeColor 'blue'");
+
+    // Sala legacy (partida en curso al redeploy): sin el campo persistido,
+    // superior comodín 'wild' y último evento colorChosen en verde.
+    const room2 = await gs.getRoom(roomId);
+    delete room2.gameState.activeColor;
+    room2.gameState.topCard = { id: "legacy15", color: "wild", value: "wild", ownerId: creatorId };
+    room2.events = [
+      ...(room2.events || []),
+      { id: (room2.lastEventId || 0) + 1, type: "colorChosen", roomId, playerId: creatorId, timestamp: Date.now(), payload: { color: "green" } },
+    ];
+    room2.lastEventId = (room2.lastEventId || 0) + 1;
+    await gs.setRoom(roomId, room2);
+    const resState3 = makeRes();
+    await gameHandler(makeReqObj(null, "GET", `/api/game/state?roomId=${roomId}&playerId=${creatorId}`, { roomId, playerId: creatorId }), resState3);
+    assert(resState3.lastJson().gameState.activeColor === "green", `sala legacy: activeColor debe derivarse del último colorChosen ('green'), obtuve '${resState3.lastJson().gameState.activeColor}'`);
+
+    // Endpoint /color sobre una superior comodín: responde activeColor.
+    const room3 = await gs.getRoom(roomId);
+    room3.gameState.topCard = { id: "legacy15b", color: "wild", value: "wild", ownerId: creatorId };
+    delete room3.gameState.activeColor;
+    await gs.setRoom(roomId, room3);
+    const resColor = makeRes();
+    await gameHandler(makeReqObj({ roomId, playerId: creatorId, color: "red" }, "POST", "/api/game/color"), resColor);
+    assert(resColor.lastStatus() === 200, `color debe dar 200, obtuve ${resColor.lastStatus()}`);
+    assert(resColor.lastJson().activeColor === "red", `la respuesta de color debe traer activeColor 'red', obtuve '${resColor.lastJson().activeColor}'`);
+  });
+
   console.log("\n=== Resumen ===");
   if (process.exitCode) {
     console.log("HAY FALLOS");

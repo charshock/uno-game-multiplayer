@@ -20,13 +20,20 @@ function buildSafePlayers(players) {
   }));
 }
 
+const { getActiveColor } = require("./rules");
+
 // gameState seguro: sin `players` (manos de todos) ni `deck` (mazo restante).
-function buildSafeGameState(gameState) {
+// Incluye `activeColor`: el color vigente (el de la carta superior, o el
+// elegido tras un comodín) para que el cliente pinte el círculo de color sin
+// deducirlo. `events` es opcional y solo se usa como respaldo para salas
+// antiguas sin el campo persistido (último evento colorChosen).
+function buildSafeGameState(gameState, events) {
   if (!gameState) return null;
   return {
     currentPlayerId: gameState.currentPlayerId,
     direction: gameState.direction,
     topCard: gameState.topCard,
+    activeColor: getActiveColor(gameState, events),
     deckSize: gameState.deck.length,
     discardPileSize: gameState.discardPile.length,
     unoRequired: gameState.unoRequired,

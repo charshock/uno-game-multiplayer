@@ -77,6 +77,35 @@ function isPlayable(card, topCard, chosenColor) {
   );
 }
 
+// ¿El jugador tiene ALGUNA jugada legal con su mano actual? Regla clásica:
+// mismo color, mismo número/símbolo, o un comodín (siempre jugable).
+// activeColor es el color vigente cuando la carta superior es un comodín.
+function hasPlayableCard(hand, topCard, activeColor) {
+  if (!topCard) return false;
+  return (hand || []).some((card) => isPlayable(card, topCard, activeColor));
+}
+
+// Color activo de la partida: el color de la carta superior si no es un
+// comodín; si la superior es un comodín, el color elegido (campo persistido
+// `activeColor` en gameState, o el último evento colorChosen para salas
+// creadas antes de que existiera el campo). null si no se puede determinar.
+function getActiveColor(gameState, events) {
+  if (!gameState || !gameState.topCard) return null;
+  const top = gameState.topCard;
+  if (top.color && top.color !== "wild") return top.color;
+  if (gameState.activeColor && gameState.activeColor !== "wild") {
+    return gameState.activeColor;
+  }
+  const list = Array.isArray(events) ? events : [];
+  for (let i = list.length - 1; i >= 0; i--) {
+    const e = list[i];
+    if (e && e.type === "colorChosen" && e.payload && e.payload.color) {
+      return e.payload.color;
+    }
+  }
+  return null;
+}
+
 function cardEffect(card) {
   switch (card.value) {
     case "skip": return "skip";
@@ -121,6 +150,8 @@ function createInitialGameState(players, deck) {
     discardPile: [topCard],
     unoRequired: [],
     drawPenalty: 0,
+    activeColor: topCard.color,
+    drewThisTurn: false,
     lastAction: null,
     winnerId: null,
   };
@@ -174,6 +205,15 @@ function validatePlayCard(room, playerId, cardId, chosenColor) {
   return { valid: true };
 }
 
+// Regla de robo clásica de UNO:
+// - Con penalidad +2/+4 pendiente (drawPenalty > 0) el robo es FORZOSO y
+//   siempre permitido (aunque el jugador tenga cartas jugables): se roba una
+//   carta por llamada y drawPenalty decrece.
+// - Sin penalidad: el jugador SOLO puede robar 1 carta si NO tiene ninguna
+//   jugada legal (ni color, ni número/símbolo compatible, ni comodín: un
+//   comodín en mano siempre es jugable). Si puede tirar, no roba.
+// - Tras un robo libre, no puede robar otra vez en el mismo turno (a menos
+//   que la carta robada sea jugable y la juegue): debe pasar el turno.
 function validateDrawCard(room, playerId) {
   const gameState = room.gameState;
   if (!gameState) return { valid: false, error: "No hay partida en curso" };
@@ -182,8 +222,26 @@ function validateDrawCard(room, playerId) {
     return { valid: false, error: "No es tu turno" };
   }
 
-  if (gameState.drawPenalty === 0) {
-    return { valid: false, error: "No hay penalidad de robo activa" };
+  if (gameState.drawPenalty > 0) {
+    return { valid: true };
+  }
+
+  if (gameState.drewThisTurn) {
+    return {
+      valid: false,
+      error: "Ya robaste una carta este turno; jugá la carta robada si podés o pasá el turno",
+    };
+  }
+
+  const player = room.players.find((p) => p.playerId === playerId);
+  if (!player) return { valid: false, error: "Jugador no encontrado" };
+
+  const activeColor = getActiveColor(gameState, room.events);
+  if (hasPlayableCard(player.hand, gameState.topCard, activeColor)) {
+    return {
+      valid: false,
+      error: "No puedes robar: tienes una carta jugable en la mano",
+    };
   }
 
   return { valid: true };
@@ -274,6 +332,10 @@ function applyCardPlay(room, playerId, cardId, chosenColor) {
       discardPile: newDiscardPile,
       unoRequired,
       drawPenalty,
+      // Color vigente tras la jugada: el de la carta nueva (si era comodín,
+      // ya viene con el color elegido) y el robo libre del turno termina.
+      activeColor: topCard.color,
+      drewThisTurn: false,
       lastAction: {
         playerId,
         cardId,
@@ -332,6 +394,39 @@ function applyDrawCard(room, playerId) {
     }
   }
 
+  // Robo libre (regla clásica): sin penalidad y sin jugada legal en la mano
+  // (condición ya validada en validateDrawCard). Roba 1 carta y marca
+  // drewThisTurn para evitar robos en cadena: si la carta robada no es
+  // jugable, el turno se pasa con /turn.
+  drawnCard = gameState.deck[0];
+  if (drawnCard) {
+    const newDeck = gameState.deck.slice(1);
+    const newPlayer = {
+      ...player,
+      hand: [...player.hand, { ...drawnCard, ownerId: playerId }],
+    };
+    const newPlayers = [...room.players];
+    newPlayers[playerIndex] = newPlayer;
+
+    const newRoom = {
+      ...room,
+      players: newPlayers,
+      gameState: {
+        ...gameState,
+        players: newPlayers,
+        deck: newDeck,
+        drewThisTurn: true,
+        lastAction: {
+          playerId,
+          cardId: drawnCard.id,
+          timestamp: Date.now(),
+          action: "draw",
+        },
+      },
+    };
+    return { room: newRoom, drawnCard };
+  }
+
   return { room, drawnCard: null };
 }
 
@@ -387,6 +482,7 @@ function applyUnoPenalty(room, playerId) {
       deck,
       unoRequired,
       drawPenalty: 0,
+      drewThisTurn: false,
       lastAction: {
         playerId,
         cardId: "",
@@ -406,6 +502,7 @@ function applyChooseColor(room, playerId, color) {
     gameState: {
       ...gameState,
       topCard,
+      activeColor: color,
       lastAction: {
         playerId,
         cardId: gameState.topCard.id,
@@ -443,6 +540,8 @@ function advanceTurn(room) {
     gameState: {
       ...gameState,
       currentPlayerId: nextId,
+      // El robo libre del turno anterior no limita al siguiente jugador.
+      drewThisTurn: false,
       lastAction: {
         playerId: gameState.currentPlayerId,
         cardId: "",
@@ -466,6 +565,8 @@ module.exports = {
   shuffle,
   drawInitialTopCard,
   isPlayable,
+  hasPlayableCard,
+  getActiveColor,
   cardEffect,
   nextPlayerIndex,
   createInitialGameState,

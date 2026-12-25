@@ -127,7 +127,7 @@ module.exports = withErrorHandling(async (req, res) => {
     ok: true,
     roomId,
     status: "playing",
-    gameState: buildSafeGameState(updatedRoom.gameState),
+    gameState: buildSafeGameState(updatedRoom.gameState, updatedRoom.events),
     players: buildSafePlayers(updatedRoom.players),
     myHand: (creator && creator.hand) || [],
     restarted: isRestart,

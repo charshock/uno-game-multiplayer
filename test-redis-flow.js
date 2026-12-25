@@ -217,7 +217,10 @@ async function main() {
     assert(!("hand" in p) && typeof p.handSize === "number", `start: players saneados (${p.username})`);
   }
   assert(Array.isArray(startBody.myHand) && startBody.myHand.length === 7, `start: myHand propio con 7 cartas, obtuve ${startBody.myHand && startBody.myHand.length}`);
-  console.log("partida iniciada OK (respuesta saneada: myHand propio + handSize ajenos)");
+  // activeColor: color vigente inicial (la superior nunca es comodín al iniciar).
+  assert(typeof startBody.gameState.activeColor === "string" && startBody.gameState.activeColor !== "wild", `start: activeColor inicial debe ser un color real, obtuve '${startBody.gameState.activeColor}'`);
+  assert(startBody.gameState.activeColor === startBody.gameState.topCard.color, "start: activeColor debe coincidir con el color de la superior");
+  console.log("partida iniciada OK (respuesta saneada: myHand propio + handSize ajenos + activeColor)");
 
   console.log("\n=== 5. GET /api/game/state tras iniciar (bug 2 reportado) ===");
   const resState2 = makeRes();
