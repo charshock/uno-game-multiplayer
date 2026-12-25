@@ -46,7 +46,7 @@ export default function Game() {
     hasUnoButton,
     fetchState,
     roomNotFound,
-  } = useUnoGame([initialPlayer])
+  } = useUnoGame([initialPlayer], myPlayerId, mode === 'cpu')
 
   // Guardia defensiva: room puede venir sin players o players no ser un array (modo CPU sin sala previa)
   const safePlayers = room && Array.isArray(room.players) ? room.players : [initialPlayer]

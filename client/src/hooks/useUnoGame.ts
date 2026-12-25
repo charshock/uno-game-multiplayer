@@ -30,7 +30,7 @@ const makeRoomCode = () => makeId().toUpperCase().slice(0, 6)
 /* Hook de juego conectado a las APIs reales                          */
 /* ------------------------------------------------------------------ */
 
-export function useUnoGame(initialPlayers: Player[], myPlayerId?: string) {
+export function useUnoGame(initialPlayers: Player[], myPlayerId?: string, isCpu = false) {
   const [room, setRoom] = useState<Room>({
     roomId: initialPlayers[0]?.roomId || makeRoomCode(),
     creatorId: initialPlayers[0]?.playerId || myPlayerId || makeId(),
@@ -48,6 +48,7 @@ export function useUnoGame(initialPlayers: Player[], myPlayerId?: string) {
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const myPlayerIdRef = useRef(myPlayerId || initialPlayers[0]?.playerId || makeId())
   const notFoundCountRef = useRef(0)
+  const isCpuRef = useRef(isCpu)
 
   /* ----- polling de estado desde el servidor ----- */
 
@@ -101,6 +102,14 @@ export function useUnoGame(initialPlayers: Player[], myPlayerId?: string) {
         }
       }
     } catch (err: any) {
+      // Modo CPU: la sala es local; el servidor puede no tenerla. Silenciar
+      // 404 y 503 sin contar fallos ni marcar la sala como perdida.
+      if (isCpuRef.current) {
+        if (err.status === 503 && err.retryable === true) {
+          setError('Reconectando con la sala...')
+        }
+        return
+      }
       // 503 con retryable: degradación temporal del servidor (Redis en cooldown).
       // No es error de sala inexistente: mostrar reconectando y seguir polling
       // sin contar fallos ni limpiar la sesión.
@@ -144,6 +153,13 @@ export function useUnoGame(initialPlayers: Player[], myPlayerId?: string) {
       setRoom((prev) => ({ ...prev, status: 'playing', gameState: data.gameState, players: data.players || prev.players }))
       await fetchState()
     } catch (err: any) {
+      // Modo CPU: la sala es local; silenciar 404 y 503 sin marcar perdida.
+      if (isCpuRef.current) {
+        if (err.status === 503 && err.retryable === true) {
+          setError('Reconectando con la sala...')
+        }
+        return
+      }
       // 503 con retryable: degradación temporal, no marcar sala como perdida.
       if (err.status === 503 && err.retryable === true) {
         setError('Reconectando con la sala...')
