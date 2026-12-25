@@ -10,12 +10,12 @@ const NUMBER_VALUES = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
 const ACTION_VALUES = ["skip", "reverse", "draw2"];
 const COLORS = ["red", "yellow", "green", "blue"];
 
-export const DECK_SIZE = 108;
-export const INITIAL_HAND_SIZE = 7;
-export const MAX_PLAYERS = 4;
-export const UNO_PENALTY_CARDS = 2;
+const DECK_SIZE = 108;
+const INITIAL_HAND_SIZE = 7;
+const MAX_PLAYERS = 4;
+const UNO_PENALTY_CARDS = 2;
 
-export function generateDeck() {
+function generateDeck() {
   const cards = [];
   let id = 0;
 
@@ -39,7 +39,7 @@ export function generateDeck() {
   return cards;
 }
 
-export function shuffle(array) {
+function shuffle(array) {
   const result = array.slice();
   for (let i = result.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
@@ -48,7 +48,7 @@ export function shuffle(array) {
   return result;
 }
 
-export function drawInitialTopCard(deck) {
+function drawInitialTopCard(deck) {
   let topCard = deck[0];
   let remainingDeck = deck.slice(1);
 
@@ -65,7 +65,7 @@ export function drawInitialTopCard(deck) {
    2. Reglas de jugada
 ------------------------------------------------------------- */
 
-export function isPlayable(card, topCard, chosenColor) {
+function isPlayable(card, topCard, chosenColor) {
   if (card.color === "wild") return true;
   if (topCard.color === "wild" && chosenColor) {
     return card.color === chosenColor || card.value === topCard.value || card.color === "wild";
@@ -77,7 +77,7 @@ export function isPlayable(card, topCard, chosenColor) {
   );
 }
 
-export function cardEffect(card) {
+function cardEffect(card) {
   switch (card.value) {
     case "skip": return "skip";
     case "reverse": return "reverse";
@@ -88,7 +88,7 @@ export function cardEffect(card) {
   }
 }
 
-export function nextPlayerIndex(currentIndex, direction, playerCount, skipCount = 1) {
+function nextPlayerIndex(currentIndex, direction, playerCount, skipCount = 1) {
   const step = direction === "clockwise" ? 1 : -1;
   return ((currentIndex + step * skipCount) % playerCount + playerCount) % playerCount;
 }
@@ -97,7 +97,7 @@ export function nextPlayerIndex(currentIndex, direction, playerCount, skipCount 
    3. Estado de partida
 ------------------------------------------------------------- */
 
-export function createInitialGameState(players, deck) {
+function createInitialGameState(players, deck) {
   const shuffledDeck = shuffle(deck);
   const { topCard, remainingDeck } = drawInitialTopCard(shuffledDeck);
 
@@ -126,15 +126,15 @@ export function createInitialGameState(players, deck) {
   };
 }
 
-export function getPlayerIndexById(players, playerId) {
+function getPlayerIndexById(players, playerId) {
   return players.findIndex((p) => p.playerId === playerId);
 }
 
-export function hasOneCard(player) {
+function hasOneCard(player) {
   return player.hand.length === 1;
 }
 
-export function hasNoCards(player) {
+function hasNoCards(player) {
   return player.hand.length === 0;
 }
 
@@ -142,7 +142,7 @@ export function hasNoCards(player) {
    4. Validaciones de acción
 ------------------------------------------------------------- */
 
-export function validatePlayCard(room, playerId, cardId, chosenColor) {
+function validatePlayCard(room, playerId, cardId, chosenColor) {
   const gameState = room.gameState;
   if (!gameState) return { valid: false, error: "No hay partida en curso" };
 
@@ -174,7 +174,7 @@ export function validatePlayCard(room, playerId, cardId, chosenColor) {
   return { valid: true };
 }
 
-export function validateDrawCard(room, playerId) {
+function validateDrawCard(room, playerId) {
   const gameState = room.gameState;
   if (!gameState) return { valid: false, error: "No hay partida en curso" };
 
@@ -189,7 +189,7 @@ export function validateDrawCard(room, playerId) {
   return { valid: true };
 }
 
-export function validateDeclareUno(room, playerId) {
+function validateDeclareUno(room, playerId) {
   const gameState = room.gameState;
   if (!gameState) return { valid: false, error: "No hay partida en curso" };
 
@@ -211,7 +211,7 @@ export function validateDeclareUno(room, playerId) {
    5. Aplicación de efectos
 ------------------------------------------------------------- */
 
-export function applyCardPlay(room, playerId, cardId, chosenColor) {
+function applyCardPlay(room, playerId, cardId, chosenColor) {
   const gameState = room.gameState;
   const playerIndex = getPlayerIndexById(room.players, playerId);
   const player = room.players[playerIndex];
@@ -292,7 +292,7 @@ export function applyCardPlay(room, playerId, cardId, chosenColor) {
   return { room: newRoom, penaltyCards: drawPenalty - gameState.drawPenalty, unoRequired };
 }
 
-export function applyDrawCard(room, playerId) {
+function applyDrawCard(room, playerId) {
   const gameState = room.gameState;
   const playerIndex = getPlayerIndexById(room.players, playerId);
   const player = room.players[playerIndex];
@@ -335,7 +335,7 @@ export function applyDrawCard(room, playerId) {
   return { room, drawnCard: null };
 }
 
-export function applyDeclareUno(room, playerId) {
+function applyDeclareUno(room, playerId) {
   const playerIndex = getPlayerIndexById(room.players, playerId);
   const newPlayers = [...room.players];
   newPlayers[playerIndex] = {
@@ -363,7 +363,7 @@ export function applyDeclareUno(room, playerId) {
   };
 }
 
-export function applyUnoPenalty(room, playerId) {
+function applyUnoPenalty(room, playerId) {
   const playerIndex = getPlayerIndexById(room.players, playerId);
   const deck = [...room.gameState.deck];
   const drawnCards = deck.splice(0, UNO_PENALTY_CARDS);
@@ -397,7 +397,7 @@ export function applyUnoPenalty(room, playerId) {
   };
 }
 
-export function applyChooseColor(room, playerId, color) {
+function applyChooseColor(room, playerId, color) {
   const gameState = room.gameState;
   const topCard = { ...gameState.topCard, color };
 
@@ -425,7 +425,7 @@ function nextPlayer(players, currentIndex, direction, skipCount) {
   return players[index].playerId;
 }
 
-export function advanceTurn(room) {
+function advanceTurn(room) {
   const gameState = room.gameState;
   const currentIndex = getPlayerIndexById(room.players, gameState.currentPlayerId);
 
@@ -452,3 +452,33 @@ export function advanceTurn(room) {
     },
   };
 }
+
+/* -------------------------------------------------------------
+   7. Exportaciones CommonJS (los handlers de api/ usan require())
+------------------------------------------------------------- */
+
+module.exports = {
+  DECK_SIZE,
+  INITIAL_HAND_SIZE,
+  MAX_PLAYERS,
+  UNO_PENALTY_CARDS,
+  generateDeck,
+  shuffle,
+  drawInitialTopCard,
+  isPlayable,
+  cardEffect,
+  nextPlayerIndex,
+  createInitialGameState,
+  getPlayerIndexById,
+  hasOneCard,
+  hasNoCards,
+  validatePlayCard,
+  validateDrawCard,
+  validateDeclareUno,
+  applyCardPlay,
+  applyDrawCard,
+  applyDeclareUno,
+  applyUnoPenalty,
+  applyChooseColor,
+  advanceTurn,
+};

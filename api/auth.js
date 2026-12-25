@@ -1,5 +1,6 @@
 // Endpoint consolidado de autenticación: validate
 const { parseRequestBody } = require("../shared/parse-body");
+const { withErrorHandling } = require("../shared/with-error-handling");
 const MAX_USERNAME_LENGTH = 32;
 const USERNAME_PATTERN = /^[a-zA-Z0-9áéíóúñüÁÉÍÓÚÑÜ _\-]+$/;
 
@@ -11,7 +12,7 @@ function getPath(req) {
   return base.replace(/\/api\/auth\/?/, "").toLowerCase();
 }
 
-module.exports = async (req, res) => {
+module.exports = withErrorHandling(async (req, res) => {
   if (req.method === "OPTIONS") {
     res.status(204).end();
     return;
@@ -43,4 +44,4 @@ module.exports = async (req, res) => {
   }
 
   res.status(404).json({ ok: false, error: "Endpoint no encontrado" });
-};
+});

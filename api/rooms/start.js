@@ -3,8 +3,9 @@
 const { getRoom, setRoom } = require("../../shared/game-state");
 const { generateDeck, shuffle, drawInitialTopCard, createInitialGameState } = require("../../shared/rules");
 const { parseRequestBody } = require("../../shared/parse-body");
+const { withErrorHandling } = require("../../shared/with-error-handling");
 
-module.exports = async (req, res) => {
+module.exports = withErrorHandling(async (req, res) => {
   if (req.method === "OPTIONS") {
     res.status(204).end();
     return;
@@ -92,4 +93,4 @@ module.exports = async (req, res) => {
     players: updatedRoom.players,
     message: "Partida iniciada",
   });
-};
+});

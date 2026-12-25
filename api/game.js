@@ -2,6 +2,7 @@
 // Todas las rutas /api/game/* se dirigen aquí mediante vercel.json
 const { getRoom, setRoom } = require("../shared/game-state");
 const { parseRequestBody } = require("../shared/parse-body");
+const { withErrorHandling } = require("../shared/with-error-handling");
 const {
   validatePlayCard, applyCardPlay,
   validateDrawCard, applyDrawCard,
@@ -37,7 +38,7 @@ function getPath(req) {
   return base.replace(/\/api\/game\/?/, "").toLowerCase();
 }
 
-module.exports = async (req, res) => {
+module.exports = withErrorHandling(async (req, res) => {
   if (req.method === "OPTIONS") {
     res.status(204).end();
     return;
@@ -314,4 +315,4 @@ module.exports = async (req, res) => {
   }
 
   res.status(404).json({ ok: false, error: "Endpoint no encontrado" });
-};
+});

@@ -3,13 +3,14 @@
 // El servidor genera playerId; el cliente no debe proveerlo.
 const { getRoom, setRoom } = require("../../shared/game-state");
 const { parseRequestBody } = require("../../shared/parse-body");
+const { withErrorHandling } = require("../../shared/with-error-handling");
 const MAX_PLAYERS = 4;
 
 function generatePlayerId() {
   return `p-${Math.random().toString(36).slice(2, 15)}`;
 }
 
-module.exports = async (req, res) => {
+module.exports = withErrorHandling(async (req, res) => {
   if (req.method === "OPTIONS") {
     res.status(204).end();
     return;
@@ -100,4 +101,4 @@ module.exports = async (req, res) => {
     players: updatedRoom.players,
     message: "Unido a la sala",
   });
-};
+});
