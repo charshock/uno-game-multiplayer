@@ -1,6 +1,6 @@
 // Endpoints consolidados de juego UNO: state, play, draw, turn, uno, penalty, color, poll
 // Todas las rutas /api/game/* se dirigen aquí mediante vercel.json
-const { getRoom, setRoom, getStorageStatus } = require("../shared/game-state");
+const { getRoom, setRoom, getStorageStatus, isRoomStale } = require("../shared/game-state");
 const { parseRequestBody } = require("../shared/parse-body");
 const { withErrorHandling } = require("../shared/with-error-handling");
 const {
@@ -12,9 +12,14 @@ const {
   applyChooseColor,
 } = require("../shared/rules");
 
+// Agrega un evento y sella la actividad de la sala. TODA mutación del juego
+// (play, draw, turn, uno, penalty, color) pasa por acá, así que lastActivityAt
+// se actualiza en cada acción real. Las lecturas (state/poll) no llaman a esta
+// función a propósito: una pestaña abierta no mantiene viva una sala muerta.
 function addEvent(room, type, playerId, payload) {
   return {
     ...room,
+    lastActivityAt: Date.now(),
     events: [
       ...(room.events || []),
       {
@@ -103,6 +108,10 @@ module.exports = withErrorHandling(async (req, res) => {
           winnerId: room.gameState.winnerId,
         }
       : null;
+    // RESUME: si la sala está "playing" y el playerId sigue en la sala, esta
+    // respuesta ES el punto de reentrada: incluye miHand y el gameState completo
+    // (oculto a rivales) para que el cliente vuelva a la partida sin join.
+    // `stale` indica si la partida está abandonada (el creador puede reiniciarla).
     res.status(200).json({
       ok: true,
       roomId,
@@ -111,6 +120,8 @@ module.exports = withErrorHandling(async (req, res) => {
       gameState: safeState,
       myHand: player.hand,
       lastEventId: room.lastEventId || 0,
+      lastActivityAt: room.lastActivityAt || room.createdAt || null,
+      stale: isRoomStale(room),
     });
     return;
   }

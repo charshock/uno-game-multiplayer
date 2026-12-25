@@ -226,6 +226,206 @@ async function main() {
     assert(res.lastStatus() === 400, `validate invalido debe dar 400, obtuve ${res.lastStatus()}`);
   });
 
+  // ============================================================
+  // Test 8: JOIN IDEMPOTENTE (reentrada por playerId/clientId)
+  // ============================================================
+  const gs = require("./shared/game-state.js");
+
+  console.log("=== Test 8: join idempotente ===");
+  await runTest("join con playerId existente (waiting) -> 200 resumed, sin duplicar", async () => {
+    const resCreate = makeRes();
+    await createHandler(makeReqObj({ username: "Anfitrion" }), resCreate);
+    const { roomId, playerId: creatorId } = resCreate.lastJson();
+
+    const resJoin1 = makeRes();
+    await joinHandler(makeReqObj({ roomId, username: "Beto", clientId: "dev-beto-001" }), resJoin1);
+    assert(resJoin1.lastStatus() === 200, `join1 debe dar 200, obtuve ${resJoin1.lastStatus()}`);
+    const guestId = resJoin1.lastJson().playerId;
+    assert(resJoin1.lastJson().resumed === false, "join1 debe ser nuevo (resumed false)");
+
+    // Doble disparo CON clientId: debe encontrar al jugador existente
+    const resJoin2 = makeRes();
+    await joinHandler(makeReqObj({ roomId, username: "Beto", clientId: "dev-beto-001" }), resJoin2);
+    assert(resJoin2.lastStatus() === 200, `join2 (mismo clientId) debe dar 200, obtuve ${resJoin2.lastStatus()} (${JSON.stringify(resJoin2.lastJson())})`);
+    const data2 = resJoin2.lastJson();
+    assert(data2.ok === true && data2.resumed === true, "join2 debe ser resumed");
+    assert(data2.playerId === guestId, "join2 debe devolver el MISMO playerId");
+    const room = await gs.getRoom(roomId);
+    assert(room.players.length === 2, `la sala debe seguir con 2 jugadores, tiene ${room.players.length}`);
+
+    // Doble disparo CON playerId: idempotente también
+    const resJoin3 = makeRes();
+    await joinHandler(makeReqObj({ roomId, playerId: guestId }), resJoin3);
+    assert(resJoin3.lastStatus() === 200, `join3 (mismo playerId) debe dar 200, obtuve ${resJoin3.lastStatus()}`);
+    assert(resJoin3.lastJson().resumed === true, "join3 debe ser resumed");
+    const room2 = await gs.getRoom(roomId);
+    assert(room2.players.length === 2, "la sala debe seguir con 2 jugadores");
+  });
+
+  await runTest("join con playerId/clientId inválidos -> 400", async () => {
+    const resCreate = makeRes();
+    await createHandler(makeReqObj({ username: "Anfitrion" }), resCreate);
+    const { roomId } = resCreate.lastJson();
+    const resBad = makeRes();
+    await joinHandler(makeReqObj({ roomId, playerId: "x" }), resBad); // muy corto
+    assert(resBad.lastStatus() === 400, `playerId corto debe dar 400, obtuve ${resBad.lastStatus()}`);
+    const resBad2 = makeRes();
+    await joinHandler(makeReqObj({ roomId, clientId: "no valido " }), resBad2); // espacio
+    assert(resBad2.lastStatus() === 400, `clientId inválido debe dar 400, obtuve ${resBad2.lastStatus()}`);
+  });
+
+  await runTest("sala llena: nuevo -> 400 'La sala está llena'; existente -> 200 resumed", async () => {
+    const resCreate = makeRes();
+    await createHandler(makeReqObj({ username: "Anfitrion" }), resCreate);
+    const { roomId, playerId: creatorId } = resCreate.lastJson();
+    // Llenar hasta MAX_PLAYERS (4)
+    const ids = [creatorId];
+    for (let i = 0; i < 3; i++) {
+      const rj = makeRes();
+      await joinHandler(makeReqObj({ roomId, username: `Guest${i}` }), rj);
+      assert(rj.lastStatus() === 200, `join ${i} debe dar 200, obtuve ${rj.lastStatus()}`);
+      ids.push(rj.lastJson().playerId);
+    }
+    // Nuevo join con sala llena -> 400 con tilde
+    const resFull = makeRes();
+    await joinHandler(makeReqObj({ roomId, username: "Otro" }), resFull);
+    assert(resFull.lastStatus() === 400, `sala llena debe dar 400, obtuve ${resFull.lastStatus()}`);
+    assert(resFull.lastJson().error === "La sala está llena", `mensaje con tilde, obtuve '${resFull.lastJson().error}'`);
+    // Reentrada de jugador fantasma (mismo playerId) -> 200 resumed aun con sala llena
+    const resGhost = makeRes();
+    await joinHandler(makeReqObj({ roomId, playerId: ids[1] }), resGhost);
+    assert(resGhost.lastStatus() === 200, `reentrada con sala llena debe dar 200, obtuve ${resGhost.lastStatus()}`);
+    assert(resGhost.lastJson().resumed === true, "reentrada debe ser resumed");
+  });
+
+  console.log("=== Test 9: reentrada a partida playing (resume) ===");
+  await runTest("join con playerId existente en sala playing -> 200 resumed", async () => {
+    const resCreate = makeRes();
+    await createHandler(makeReqObj({ username: "Anfitrion" }), resCreate);
+    const { roomId, playerId: creatorId } = resCreate.lastJson();
+    const resJoin = makeRes();
+    await joinHandler(makeReqObj({ roomId, username: "Beto" }), resJoin);
+    const guestId = resJoin.lastJson().playerId;
+    const resStart = makeRes();
+    await startHandler(makeReqObj({ roomId, playerId: creatorId }), resStart);
+    assert(resStart.lastStatus() === 200, `start debe dar 200, obtuve ${resStart.lastStatus()}`);
+
+    // Join de jugador EXISTENTE con la sala playing -> reentrada (resume)
+    const resRejoin = makeRes();
+    await joinHandler(makeReqObj({ roomId, playerId: guestId }), resRejoin);
+    assert(resRejoin.lastStatus() === 200, `reentrada en playing debe dar 200, obtuve ${resRejoin.lastStatus()} (${JSON.stringify(resRejoin.lastJson())})`);
+    const data = resRejoin.lastJson();
+    assert(data.resumed === true && data.status === "playing", "reentrada debe ser resumed con status playing");
+    // Seguridad: la reentrada en sala playing NO debe filtrar manos ajenas
+    for (const p of data.players) {
+      assert(Array.isArray(p.hand) && p.hand.length === 0, `la mano de ${p.username} no debe venir en la respuesta`);
+      assert(typeof p.handSize === "number", "debe incluir handSize");
+    }
+
+    // Join NUEVO con la sala playing -> 400
+    const resNew = makeRes();
+    await joinHandler(makeReqObj({ roomId, username: "Tercero" }), resNew);
+    assert(resNew.lastStatus() === 400, `join nuevo en playing debe dar 400, obtuve ${resNew.lastStatus()}`);
+    assert(resNew.lastJson().error === "La partida ya está en curso", `mensaje correcto, obtuve '${resNew.lastJson().error}'`);
+  });
+
+  await runTest("state de sala playing con playerId válido -> 200 con myHand (resume)", async () => {
+    const resCreate = makeRes();
+    await createHandler(makeReqObj({ username: "Anfitrion" }), resCreate);
+    const { roomId, playerId: creatorId } = resCreate.lastJson();
+    await startHandler(makeReqObj({ roomId, playerId: creatorId }), makeRes());
+    const resState = makeRes();
+    await gameHandler(makeReqObj(null, "GET", `/api/game/state?roomId=${roomId}&playerId=${creatorId}`, { roomId, playerId: creatorId }), resState);
+    assert(resState.lastStatus() === 200, `state debe dar 200, obtuve ${resState.lastStatus()}`);
+    const st = resState.lastJson();
+    assert(st.status === "playing", "status playing");
+    assert(Array.isArray(st.myHand) && st.myHand.length === 7, "myHand con 7 cartas (resume completo)");
+    assert(st.gameState && st.gameState.topCard, "gameState con topCard");
+    assert(st.stale === false, "partida recién iniciada no debe estar stale");
+    assert(typeof st.lastActivityAt === "number", "state debe incluir lastActivityAt");
+  });
+
+  console.log("=== Test 10: sala muerta (partida atascada) ===");
+  await runTest("start en playing NO stale -> 400; en stale (creador) -> 200 reinicia", async () => {
+    const resCreate = makeRes();
+    await createHandler(makeReqObj({ username: "Anfitrion" }), resCreate);
+    const { roomId, playerId: creatorId } = resCreate.lastJson();
+    await joinHandler(makeReqObj({ roomId, username: "Beto" }), makeRes());
+    const resStart1 = makeRes();
+    await startHandler(makeReqObj({ roomId, playerId: creatorId }), resStart1);
+    assert(resStart1.lastStatus() === 200, "start inicial debe dar 200");
+
+    // Playing reciente -> no se puede reiniciar
+    const resStart2 = makeRes();
+    await startHandler(makeReqObj({ roomId, playerId: creatorId }), resStart2);
+    assert(resStart2.lastStatus() === 400, `start en playing fresco debe dar 400, obtuve ${resStart2.lastStatus()}`);
+    assert(resStart2.lastJson().error === "La partida ya está en curso", "mensaje correcto");
+
+    // Envejecer la sala manualmente (sin actividad por más de STALE_PLAYING_MS)
+    const room = await gs.getRoom(roomId);
+    room.lastActivityAt = Date.now() - (gs.STALE_PLAYING_MS + 60_000);
+    await gs.setRoom(roomId, room);
+
+    // No-creador en sala stale -> 403 (el chequeo de creador va primero)
+    const players = (await gs.getRoom(roomId)).players;
+    const guestId = players.find((p) => p.username === "Beto").playerId;
+    const resStart3 = makeRes();
+    await startHandler(makeReqObj({ roomId, playerId: guestId }), resStart3);
+    assert(resStart3.lastStatus() === 403, `no-creador debe dar 403, obtuve ${resStart3.lastStatus()}`);
+
+    // Creador en sala stale -> reinicia
+    const resStart4 = makeRes();
+    await startHandler(makeReqObj({ roomId, playerId: creatorId }), resStart4);
+    assert(resStart4.lastStatus() === 200, `creador en sala stale debe poder reiniciar (200), obtuve ${resStart4.lastStatus()} (${JSON.stringify(resStart4.lastJson())})`);
+    const data4 = resStart4.lastJson();
+    assert(data4.restarted === true, "debe marcarse restarted");
+    assert(data4.status === "playing" && data4.gameState.topCard, "partida reiniciada con nuevo gameState");
+    const roomAfter = await gs.getRoom(roomId);
+    const types = roomAfter.events.map((e) => e.type);
+    assert(types.includes("gameRestarted"), `debe existir evento gameRestarted, eventos: ${types.join(",")}`);
+    assert(Date.now() - roomAfter.lastActivityAt < 5000, "lastActivityAt debe quedar fresco tras reiniciar");
+
+    // Tras reiniciar (fresca) -> ya no se puede reiniciar de nuevo
+    const resStart5 = makeRes();
+    await startHandler(makeReqObj({ roomId, playerId: creatorId }), resStart5);
+    assert(resStart5.lastStatus() === 400, `tras reiniciar debe volver a bloquear (400), obtuve ${resStart5.lastStatus()}`);
+  });
+
+  await runTest("join nuevo en sala stale playing -> 400 con mensaje de reinicio", async () => {
+    const resCreate = makeRes();
+    await createHandler(makeReqObj({ username: "Anfitrion" }), resCreate);
+    const { roomId, playerId: creatorId } = resCreate.lastJson();
+    await startHandler(makeReqObj({ roomId, playerId: creatorId }), makeRes());
+    const room = await gs.getRoom(roomId);
+    room.lastActivityAt = Date.now() - (gs.STALE_PLAYING_MS + 60_000);
+    await gs.setRoom(roomId, room);
+    const resJoin = makeRes();
+    await joinHandler(makeReqObj({ roomId, username: "Tarde" }), resJoin);
+    assert(resJoin.lastStatus() === 400, `join nuevo en sala stale debe dar 400, obtuve ${resJoin.lastStatus()}`);
+    assert(
+      resJoin.lastJson().error === "La partida quedó sin actividad; el creador puede reiniciarla",
+      `mensaje de sala muerta, obtuve '${resJoin.lastJson().error}'`
+    );
+  });
+
+  await runTest("mutaciones del juego sellan lastActivityAt", async () => {
+    const resCreate = makeRes();
+    await createHandler(makeReqObj({ username: "Anfitrion" }), resCreate);
+    const { roomId, playerId: creatorId } = resCreate.lastJson();
+    await joinHandler(makeReqObj({ roomId, username: "Beto" }), makeRes());
+    await startHandler(makeReqObj({ roomId, playerId: creatorId }), makeRes());
+    // Envejecer la actividad y verificar que la mutación la refresca a "ahora"
+    // (determinístico: no depende de que pasen ms entre operaciones).
+    const staleRoom = await gs.getRoom(roomId);
+    staleRoom.lastActivityAt = Date.now() - 60_000;
+    await gs.setRoom(roomId, staleRoom);
+    const resTurn = makeRes();
+    await gameHandler(makeReqObj({ roomId, playerId: creatorId }, "POST", "/api/game/turn"), resTurn);
+    assert(resTurn.lastStatus() === 200, `turn debe dar 200, obtuve ${resTurn.lastStatus()}`);
+    const after = (await gs.getRoom(roomId)).lastActivityAt;
+    assert(Date.now() - after < 5000, `lastActivityAt debe quedar fresco tras la mutación (delta ${Date.now() - after}ms)`);
+  });
+
   console.log("\n=== Resumen ===");
   if (process.exitCode) {
     console.log("HAY FALLOS");

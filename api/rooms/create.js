@@ -79,6 +79,7 @@ module.exports = withErrorHandling(async (req, res) => {
     players: [creator],
     status: "waiting",
     createdAt: Date.now(),
+    lastActivityAt: Date.now(),
     gameState: null,
     lastEventId: 0,
     events: [],

@@ -86,6 +86,24 @@ function sanitizeError(text) {
   return text;
 }
 
+// ---- Sala muerta (partida atascada) ----
+// Una sala en status "playing" sin actividad (mutaciones: join, start, play,
+// draw, etc.) durante más de STALE_PLAYING_MS se considera ABANDONADA: el
+// creador puede reiniciarla en vez de quedar bloqueado con "ya hay un juego
+// corriendo". Las lecturas (state/poll) NO cuentan como actividad a propósito:
+// evitarían la muerte de salas con una pestaña abierta y generaría escrituras
+// innecesarias en Redis.
+// Salas creadas antes de este cambio (sin lastActivityAt) caen en createdAt;
+// si tampoco lo tienen, se consideran inmediatamente abandonadas (desbloquea
+// salas atascadas ya en producción).
+const STALE_PLAYING_MS = 15 * 60 * 1000; // 15 minutos sin actividad
+
+function isRoomStale(room) {
+  if (!room || room.status !== "playing") return false;
+  const lastActivity = room.lastActivityAt || room.createdAt || 0;
+  return Date.now() - lastActivity > STALE_PLAYING_MS;
+}
+
 // Convierte el valor devuelto por redis.get() en el objeto de sala.
 // @upstash/redis auto-deserializa: el valor puede llegar ya como objeto (si se
 // almacenó JSON válido) o como string. Si es un string corrupto, devuelve null
@@ -166,6 +184,8 @@ module.exports = {
   uuidv4,
   getStorageStatus,
   REDIS_COOLDOWN_MS,
+  STALE_PLAYING_MS,
+  isRoomStale,
 
   async getRoom(roomId) {
     if (redisAvailable()) {
