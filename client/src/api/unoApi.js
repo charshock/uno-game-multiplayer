@@ -3,6 +3,7 @@ const API_BASE = process.env.NODE_ENV === "development"
   : "/api";
 
 const SESSION_KEY = "uno_session_id";
+const CLIENT_ID_KEY = "uno-client-id";
 
 function getSessionToken() {
   if (typeof window === "undefined") return null;
@@ -12,6 +13,20 @@ function getSessionToken() {
 function setSessionToken(token) {
   if (typeof window === "undefined") return;
   localStorage.setItem(SESSION_KEY, token);
+}
+
+/* Genera un clientId estable por dispositivo una sola vez y lo persiste en
+ * localStorage. Se envía en cada join para que el servidor pueda deduplicar
+ * joins duplicados sin crear jugadores fantasmas. Retrocompatible: si no se
+ * envía, el backend funciona igual. */
+export function getClientId() {
+  if (typeof window === "undefined") return null;
+  let id = localStorage.getItem(CLIENT_ID_KEY);
+  if (!id) {
+    id = crypto.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    localStorage.setItem(CLIENT_ID_KEY, id);
+  }
+  return id;
 }
 
 async function request(path, body) {
@@ -65,8 +80,8 @@ export function createRoom(username) {
   return request("/rooms/create", { username });
 }
 
-export function joinRoom(roomId, username) {
-  return request("/rooms/join", { roomId, username });
+export function joinRoom(roomId, username, clientId) {
+  return request("/rooms/join", { roomId, username, clientId: clientId || getClientId() });
 }
 
 /* Iniciar partida — solo el creador, validado server-side */

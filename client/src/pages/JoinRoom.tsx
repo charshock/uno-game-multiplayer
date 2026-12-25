@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { joinRoom as apiJoinRoom } from '../api/unoApi'
+import { joinRoom as apiJoinRoom, getClientId } from '../api/unoApi'
 
 export default function JoinRoom() {
   const [name] = useSearchParams()
@@ -34,7 +34,7 @@ export default function JoinRoom() {
     abortRef.current = ac
     try {
       const pid = `p-${Math.random().toString(36).slice(2, 9)}`
-      const res = await apiJoinRoom(code.toUpperCase(), pid, playerName || 'Jugador')
+      const res = await apiJoinRoom(code.toUpperCase(), pid, getClientId())
       if (ac.signal.aborted) return
       if (res.ok) {
         navigate(`/lobby?room=${code.toUpperCase()}&name=${encodeURIComponent(playerName || 'Jugador')}`)

@@ -1,6 +1,6 @@
 import React, { useState, useCallback, useEffect, useRef } from 'react'
 import { useNavigate, useSearchParams, Link } from 'react-router-dom'
-import { joinRoom, getGameState } from '../api/unoApi'
+import { joinRoom, getGameState, getClientId } from '../api/unoApi'
 
 export default function Lobby() {
   const [searchParams] = useSearchParams()
@@ -125,7 +125,7 @@ export default function Lobby() {
             // la sala realmente no existe.
             try {
               const pid = `p-${Math.random().toString(36).slice(2, 9)}`
-              const res = await joinRoom(roomCode, pid, name)
+              const res = await joinRoom(roomCode, pid, getClientId())
               if (res.ok) {
                 setPlayerId(pid)
                 setPlayers(res.players || [])
@@ -155,7 +155,7 @@ export default function Lobby() {
       abortRef.current = ac
 
       try {
-        const res = await joinRoom(roomCode, pid, name)
+        const res = await joinRoom(roomCode, pid, getClientId())
         if (ac.signal.aborted) return
         if (res.ok) {
           setPlayers(res.players || [])
