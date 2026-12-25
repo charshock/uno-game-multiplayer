@@ -38,6 +38,10 @@ export default function Lobby() {
         setError('La respuesta del servidor no es válida')
       }
     } catch (err: any) {
+      // 404 = la sala aún no está sincronizada en el servidor (recién creada
+      // o modo CPU). No es error catastrófico: se mantiene el estado local y
+      // el polling de fetchPlayers seguirá intentando.
+      if (err.status === 404) return
       setError(err.message || 'Error al consultar los jugadores')
     }
   }, [roomCode, playerId])
@@ -63,6 +67,9 @@ export default function Lobby() {
             )
           }
         } catch (err: any) {
+          // 404 = la sala aún no está sincronizada en el servidor. No mostrar
+          // 'Sala no encontrada'; el polling seguirá intentando.
+          if (err.status === 404) return
           setError(err.message || 'Error al consultar el estado inicial')
         }
         return
