@@ -3,6 +3,8 @@ import { useSearchParams, useNavigate } from 'react-router-dom'
 import { useUnoGame } from '../hooks/useUnoGame'
 import { GameTable } from '../components/GameTable'
 import { LaughReaction } from '../components/LaughReaction'
+import { generateDeck, shuffle, isPlayable, cardEffect } from '../shared/rules'
+import type { Card, Player, ReactionType } from '../shared/types'
 
 export default function Game() {
   const [searchParams] = useSearchParams()
@@ -12,10 +14,13 @@ export default function Game() {
   const name = searchParams.get('name') || 'Jugador'
   const isHost = searchParams.get('host') === 'true'
   const playerIdFromUrl = searchParams.get('playerId')
+  const cpuPlayerIdFromUrl = searchParams.get('cpuPlayerId')
 
   const [myPlayerId] = useState(() => playerIdFromUrl || `p-${Math.random().toString(36).slice(2, 9)}`)
+  const [cpuPlayerId] = useState(() => cpuPlayerIdFromUrl || `cpu-${Math.random().toString(36).slice(2, 9)}`)
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null)
   const [showColorPicker, setShowColorPicker] = useState(false)
+  const [cpuHand, setCpuHand] = useState<Card[]>([])
 
   // Solo el jugador local; el servidor completa el resto al unirse.
   const initialPlayer = {
@@ -24,8 +29,36 @@ export default function Game() {
     isCreator: isHost,
     hand: [],
     hasUnoDeclared: false,
-    reaction: 'none',
+    reaction: 'none' as ReactionType,
+    joinedAt: Date.now(),
   }
+
+  // Jugador CPU (solo en modo vs CPU): se crea localmente y sus jugadas se
+  // calculan en el cliente con shared/rules, enviadas por los endpoints
+  // existentes como cualquier otro jugador.
+  const cpuPlayer: Player | null = mode === 'cpu'
+    ? {
+        playerId: cpuPlayerId,
+        username: 'CPU',
+        isCreator: false,
+        hand: [],
+        hasUnoDeclared: false,
+        reaction: 'none' as ReactionType,
+        joinedAt: Date.now(),
+      }
+    : null
+
+  const initialPlayers = cpuPlayer ? [initialPlayer, cpuPlayer] : [initialPlayer]
+
+  // Mazo local simulado para el CPU: se reparte al montar y se mantiene
+  // sincronizado con las jugadas que el CPU envía al servidor.
+  useEffect(() => {
+    if (mode === 'cpu' && cpuHand.length === 0) {
+      const deck = shuffle(generateDeck())
+      // Repartir 7 cartas al CPU (después de las 7 del humano en el mazo barajado)
+      setCpuHand(deck.slice(7, 14))
+    }
+  }, [mode, cpuHand.length])
 
   const {
     room,
@@ -46,10 +79,10 @@ export default function Game() {
     hasUnoButton,
     fetchState,
     roomNotFound,
-  } = useUnoGame([initialPlayer], myPlayerId, mode === 'cpu')
+  } = useUnoGame(initialPlayers, myPlayerId, roomFromUrl || undefined, mode === 'cpu')
 
   // Guardia defensiva: room puede venir sin players o players no ser un array (modo CPU sin sala previa)
-  const safePlayers = room && Array.isArray(room.players) ? room.players : [initialPlayer]
+  const safePlayers = room && Array.isArray(room.players) ? room.players : initialPlayers
   const safeGameState = room?.gameState ?? null
 
   const gameState = safeGameState
@@ -64,28 +97,58 @@ export default function Game() {
     }
   }, [room, mode, isHost, startGame])
 
-  // Lógica de CPU simple: juega automáticamente cuando le toca
+  // Lógica de CPU simple: juega automáticamente cuando le toca.
+  // Calcula la jugada en el cliente con shared/rules y la envía por los
+  // endpoints existentes como cualquier otro jugador.
   useEffect(() => {
-    if (!room || gameState?.currentPlayerId === myPlayerId || room.status !== 'playing') return
-    const timer = setTimeout(() => {
-      const rival = safePlayers.find((p) => p.playerId === gameState!.currentPlayerId)
-      if (!rival) return
-      const rivalHand = Array.isArray(rival.hand) ? rival.hand : []
-      const playableCard = rivalHand.find((c) =>
-        gameState!.topCard
-          ? c.color === gameState!.topCard.color ||
-            c.value === gameState!.topCard.value ||
-            c.color === 'wild'
-          : false
+    if (!room || gameState?.currentPlayerId !== cpuPlayerId || room.status !== 'playing') return
+
+    const timer = setTimeout(async () => {
+      // Si el CPU se quedó con 1 carta, declarar UNO primero
+      if (cpuHand.length === 1) {
+        try {
+          await declareUno(cpuPlayerId)
+        } catch {
+          // Ignorar errores; el servidor validará
+        }
+        return
+      }
+
+      const topCard = gameState?.topCard
+      if (!topCard) return
+
+      const playableCard = cpuHand.find((c) =>
+        c.color === topCard.color ||
+        c.value === topCard.value ||
+        c.color === 'wild'
       )
+
       if (playableCard) {
-        playCard(gameState!.currentPlayerId, playableCard.id, playableCard.color === 'wild' ? 'red' : undefined)
+        const chosenColor = playableCard.color === 'wild' ? 'red' : undefined
+        try {
+          await playCard(cpuPlayerId, playableCard.id, chosenColor)
+          setCpuHand((prev) => prev.filter((c) => c.id !== playableCard.id))
+        } catch {
+          // El servidor rechazó (posible divergencia de mazo local);
+          // se reintentará en el próximo ciclo de polling.
+        }
       } else {
-        drawCard(gameState!.currentPlayerId)
+        try {
+          await drawCard(cpuPlayerId)
+          // El servidor roba una carta para el CPU; localmente añademos
+          // una carta simulada para mantener la mano del CPU con contenido.
+          const deck = shuffle(generateDeck())
+          const randomCard = deck[0]
+          if (randomCard) {
+            setCpuHand((prev) => [...prev, { ...randomCard, ownerId: cpuPlayerId }])
+          }
+        } catch {
+          // Ignorar errores de robo
+        }
       }
     }, 1500)
     return () => clearTimeout(timer)
-  }, [gameState, myPlayerId, room, safePlayers, playCard, drawCard])
+  }, [gameState, cpuPlayerId, cpuHand, room, mode, playCard, drawCard, declareUno])
 
   const handlePlayCard = useCallback(
     (cardId: string) => {

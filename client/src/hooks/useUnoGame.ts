@@ -30,9 +30,9 @@ const makeRoomCode = () => makeId().toUpperCase().slice(0, 6)
 /* Hook de juego conectado a las APIs reales                          */
 /* ------------------------------------------------------------------ */
 
-export function useUnoGame(initialPlayers: Player[], myPlayerId?: string, isCpu = false) {
+export function useUnoGame(initialPlayers: Player[], myPlayerId?: string, roomId?: string, isCpu = false) {
   const [room, setRoom] = useState<Room>({
-    roomId: initialPlayers[0]?.roomId || makeRoomCode(),
+    roomId: roomId || initialPlayers[0]?.roomId || makeRoomCode(),
     creatorId: initialPlayers[0]?.playerId || myPlayerId || makeId(),
     name: null,
     players: (Array.isArray(initialPlayers) ? initialPlayers : [initialPlayers]).map((p, i) => ({ ...p, isCreator: i === 0 })),

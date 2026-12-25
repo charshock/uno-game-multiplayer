@@ -1,6 +1,6 @@
 import React, { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { createRoom } from '../api/unoApi'
+import { createRoom, joinRoom, getClientId } from '../api/unoApi'
 
 export default function Home() {
   const [name, setName] = useState('')
@@ -66,7 +66,26 @@ export default function Home() {
             Unirse a sala
           </button>
           <button
-            onClick={() => navigate(`/juego?mode=cpu&name=${encodeURIComponent(name)}`)}
+            onClick={async () => {
+              setLoading(true)
+              try {
+                const res = await createRoom(name)
+                if (res.ok && res.roomId) {
+                  // Unirse como segundo jugador (CPU) a la sala recién creada
+                  const cpuRes = await joinRoom(res.roomId, 'CPU', getClientId())
+                  const cpuPlayers = Array.isArray(cpuRes.players) ? cpuRes.players : []
+                  const cpuPlayer = cpuPlayers.find((p) => p.username === 'CPU' || p.playerId !== res.playerId)
+                  const cpuPlayerId = cpuPlayer?.playerId || `cpu-${Math.random().toString(36).slice(2, 9)}`
+                  navigate(`/juego?room=${res.roomId}&mode=cpu&playerId=${res.playerId}&cpuPlayerId=${encodeURIComponent(cpuPlayerId)}&host=true&name=${encodeURIComponent(name)}&cpuName=CPU`)
+                } else {
+                  alert(res.error || 'No se pudo crear la sala')
+                }
+              } catch {
+                alert('No se pudo crear la sala')
+              } finally {
+                setLoading(false)
+              }
+            }}
             disabled={loading}
             className="btn-secondary text-[#D1D5DB]"
           >
