@@ -73,6 +73,9 @@ export interface GameState {
     action: "play" | "draw" | "uno" | "penalty";
   } | null;
   winnerId: string | null;
+  activeColor?: CardColor; // color activo elegido (tras comodín o color de topCard)
+  drewThisTurn?: boolean; // si el jugador ya robó libremente este turno
+  hasPlayableCard?: boolean; // si el jugador tiene al menos una carta jugable
 }
 
 export type RoomAction =

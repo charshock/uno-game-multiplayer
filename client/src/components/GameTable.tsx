@@ -260,6 +260,7 @@ interface GameTableProps {
   onDrawCard: () => void
   onPlayCard: (cardId: string) => void
   onDeclareUno: () => void
+  onPassTurn: () => void
   myPlayerId: string | null
   selectedCardId: string | null
   onSelectCard: (cardId: string) => void
@@ -269,6 +270,10 @@ interface GameTableProps {
   unoDisabled: boolean
   handCards: { id: string; color: CardColor; value: CardValue }[]
   drawPenalty: number
+  hasPlayableCard: boolean
+  drewThisTurn: boolean
+  canDraw: boolean
+  canPassTurn: boolean
 }
 
 export const GameTable: React.FC<GameTableProps> = ({
@@ -282,6 +287,7 @@ export const GameTable: React.FC<GameTableProps> = ({
   onDrawCard,
   onPlayCard,
   onDeclareUno,
+  onPassTurn,
   myPlayerId,
   selectedCardId,
   onSelectCard,
@@ -291,6 +297,10 @@ export const GameTable: React.FC<GameTableProps> = ({
   unoDisabled,
   handCards,
   drawPenalty,
+  hasPlayableCard,
+  drewThisTurn,
+  canDraw,
+  canPassTurn,
 }) => {
   const meTurn = isMyTurn && currentPlayerId === myPlayerId
 
@@ -312,7 +322,7 @@ export const GameTable: React.FC<GameTableProps> = ({
       {/* Fila 2: Mesa central */}
       <div className="flex flex-col items-center justify-center gap-5 px-3 py-3 flex-1 overflow-hidden">
         <div className="flex items-center justify-center gap-5">
-          <DrawPile count={deckCount} onClick={onDrawCard} highlight={meTurn && drawPenalty === 0} />
+          <DrawPile count={deckCount} onClick={onDrawCard} highlight={canDraw} />
           <DirectionIndicator direction={direction} />
           {topCard && (
             <div className="flex flex-col items-center gap-1">
@@ -363,7 +373,23 @@ export const GameTable: React.FC<GameTableProps> = ({
             Robá {drawPenalty} carta{drawPenalty !== 1 ? 's' : ''}
           </p>
         )}
-        {!isMyTurn && drawPenalty === 0 && (
+        {isMyTurn && canDraw && (
+          <button
+            onClick={onDrawCard}
+            className="w-full h-10 bg-[#16191E] border border-[rgba(255,255,255,0.08)] rounded-10 text-[#D1D5DB] font-black italic uppercase text-xs hover:bg-[#1F2229] transition-colors"
+          >
+            Robar carta
+          </button>
+        )}
+        {canPassTurn && (
+          <button
+            onClick={onPassTurn}
+            className="w-full h-10 bg-[#16191E] border border-[rgba(255,255,255,0.08)] rounded-10 text-[#D1D5DB] font-black italic uppercase text-xs hover:bg-[#1F2229] transition-colors"
+          >
+            Pasar turno
+          </button>
+        )}
+        {!isMyTurn && drawPenalty === 0 && !canDraw && !canPassTurn && (
           <p className="mt-3 text-xs font-semibold italic uppercase text-[#6B7280] text-center">
             Esperando turno…
           </p>

@@ -187,20 +187,48 @@ export default function Game() {
     [selectedCardId, canPlay, myPlayerId, playCard]
   )
 
+  // Punto 1: el círculo de color lee activeColor del estado (servidor lo expone
+  // tras comodín). Fallback a topCard si el servidor aún no lo envía.
+  const serverActiveColor = gameState?.activeColor
+  const inferredColor =
+    gameState?.topCard.color === 'wild' ? null : gameState?.topCard.color
+  const activeColor = (serverActiveColor ?? inferredColor) as CardColor | null
+  const drewThisTurn = gameState?.drewThisTurn ?? false
+  const hasPlayableCard =
+    gameState?.hasPlayableCard ??
+    (me?.hand ?? []).some(
+      (c) =>
+        c.color === activeColor ||
+        c.value === gameState?.topCard.value ||
+        c.color === 'wild'
+    )
+
+  // Reglas de robo (clásicas, alineadas con el servidor):
+  // - drawPenalty > 0: robo forzoso (obligatorio)
+  // - drawPenalty === 0: robo libre solo si NO hay carta jugable
+  // - drewThisTurn === true: tras robo libre, solo jugar carta robada o pasar
+  const canDraw =
+    isMyTurnBool &&
+    ((gameState?.drawPenalty ?? 0) > 0 || !hasPlayableCard) &&
+    !drewThisTurn
+  const canPassTurn = isMyTurnBool && drewThisTurn && !hasPlayableCard
+
   const handleDrawCard = useCallback(() => {
     if (!isMyTurnBool) return
     drawCard(myPlayerId)
     setSelectedCardId(null)
   }, [isMyTurnBool, drawCard, myPlayerId])
 
+  const handlePassTurn = useCallback(() => {
+    if (!canPassTurn) return
+    nextTurn()
+  }, [canPassTurn, nextTurn])
+
   const handleDeclareUno = useCallback(() => {
     declareUno(myPlayerId)
   }, [declareUno, myPlayerId])
 
-  const remotePlayers = safePlayers.filter((p) => p.playerId !== myPlayerId)
-  const activeColor = gameState?.topCard.color === 'wild' ? (gameState.topCard.color as CardColor) : gameState?.topCard.color ?? null
-
-  // Sala no encontrada en el servidor: pantalla de salida clara.
+  // Las variables de reglas de robo se declaran arriba (antes de handleDrawCard).
   if (roomNotFound) {
     return (
       <div className="min-h-[100dvh] flex flex-col items-center justify-center p-1.5 bg-[#0A0D12]">
@@ -238,6 +266,7 @@ export default function Game() {
     ...p,
     hand: p.playerId === myPlayerId ? (me?.hand ?? []) : p.hand,
   }))
+  const remotePlayers = safePlayers.filter((p) => p.playerId !== myPlayerId)
 
   return (
     <div className="min-h-[100dvh] bg-[#0A0D12]">
@@ -271,6 +300,7 @@ export default function Game() {
           onDrawCard={handleDrawCard}
           onPlayCard={handlePlayCard}
           onDeclareUno={handleDeclareUno}
+          onPassTurn={handlePassTurn}
           myPlayerId={myPlayerId}
           selectedCardId={selectedCardId}
           onSelectCard={setSelectedCardId}
@@ -280,6 +310,10 @@ export default function Game() {
           unoDisabled={!hasUnoButton(myPlayerId)}
           handCards={me?.hand ?? []}
           drawPenalty={gameState?.drawPenalty ?? 0}
+          hasPlayableCard={hasPlayableCard}
+          drewThisTurn={drewThisTurn}
+          canDraw={canDraw}
+          canPassTurn={canPassTurn}
         />
       )}
 
