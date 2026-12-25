@@ -15,23 +15,11 @@ const { withErrorHandling } = require("../../shared/with-error-handling");
 const { resolveUsername, generateDefaultUsername } = require("../../shared/username");
 const { respondRoomNotFound, respondStorageUnavailable } = require("../../shared/respond-room-not-found");
 const { buildSafePlayers } = require("../../shared/safe-projections");
+const { isValidOpaqueId } = require("../../shared/opaque-id");
 const MAX_PLAYERS = 4;
 
 function generatePlayerId() {
   return `p-${Math.random().toString(36).slice(2, 15)}`;
-}
-
-// Validación de identificadores opacos proveídos por el cliente (playerId /
-// clientId): string razonable, sin espacios ni caracteres de control. No se
-// exige el formato interno "p-..." (los clientes pueden mandar sus propios
-// tokens de reintento), solo que sean seguros de almacenar y comparar.
-function isValidOpaqueId(value) {
-  return (
-    typeof value === "string" &&
-    value.length >= 3 &&
-    value.length <= 64 &&
-    /^[\w-]+$/.test(value)
-  );
 }
 
 module.exports = withErrorHandling(async (req, res) => {

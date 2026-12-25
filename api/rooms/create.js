@@ -6,6 +6,7 @@ const { parseRequestBody } = require("../../shared/parse-body");
 const { withErrorHandling } = require("../../shared/with-error-handling");
 const { resolveUsername } = require("../../shared/username");
 const { respondStorageUnavailable } = require("../../shared/respond-room-not-found");
+const { isValidOpaqueId } = require("../../shared/opaque-id");
 const MAX_PLAYERS = 4;
 
 function generateRoomCode() {
@@ -40,7 +41,18 @@ module.exports = withErrorHandling(async (req, res) => {
     return;
   }
 
-  const { username } = body;
+  const { username, clientId: providedClientId } = body;
+
+  // clientId opcional del dispositivo (mismo criterio de validación que join).
+  // Si viene, se guarda en el creador: así el join-idempotente puede
+  // reconocerlo por clientId aunque el cliente pierda el playerId (recarga,
+  // URL sin parámetros). Sin esto, un re-join del propio creador cae en la
+  // ruta de jugador nuevo y choca con su PROPIO nombre ("Ese nombre de
+  // usuario ya está en la sala") aunque sea la única persona en la sala.
+  if (providedClientId !== undefined && providedClientId !== null && !isValidOpaqueId(providedClientId)) {
+    res.status(400).json({ ok: false, error: "clientId inválido" });
+    return;
+  }
 
   // Nombre opcional: si falta se autogenera; si viene se valida (longitud/caracteres).
   const resolved = resolveUsername(username);
@@ -72,6 +84,9 @@ module.exports = withErrorHandling(async (req, res) => {
     hasUnoDeclared: false,
     reaction: "none",
   };
+  if (isValidOpaqueId(providedClientId)) {
+    creator.clientId = providedClientId;
+  }
 
   const room = {
     roomId,

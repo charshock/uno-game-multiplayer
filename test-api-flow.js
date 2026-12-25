@@ -593,6 +593,60 @@ async function main() {
     assert(Array.isArray(body.myHand) && body.myHand.length === 7, "reinicio: myHand propio con 7 cartas");
   });
 
+  console.log("=== Test 13: create con clientId -> el creador puede reentrar sin falso 'nombre en uso' ===");
+  await runTest("create guarda clientId: reentrada del creador por clientId -> 200 resumed (sin 400)", async () => {
+    const resCreate = makeRes();
+    await createHandler(makeReqObj({ username: "Ana", clientId: "device-ana" }), resCreate);
+    assert(resCreate.lastStatus() === 201, `create debe dar 201, obtuve ${resCreate.lastStatus()}`);
+    const { roomId, playerId } = resCreate.lastJson();
+
+    // El creador re-entra con su MISMO nombre y clientId, sin playerId (así
+    // llama el Lobby del cliente hoy). Debe reconocerlo por clientId: 200
+    // resumed, no 400 "Ese nombre de usuario ya está en la sala" contra sí
+    // misma. Este era el falso positivo reportado por el usuario.
+    const resJoin = makeRes();
+    await joinHandler(makeReqObj({ roomId, username: "Ana", clientId: "device-ana" }), resJoin);
+    assert(resJoin.lastStatus() === 200, `reentrada del creador por clientId debe dar 200, obtuve ${resJoin.lastStatus()} (${JSON.stringify(resJoin.lastJson())})`);
+    const body = resJoin.lastJson();
+    assert(body.resumed === true, "debe marcarse resumed");
+    assert(body.playerId === playerId, "debe devolver el playerId del creador");
+
+    // Colisión REAL entre dispositivos distintos con el mismo nombre: debe
+    // seguir dando 400 (no se relaja la detección genuina).
+    const resOtro = makeRes();
+    await joinHandler(makeReqObj({ roomId, username: "Ana", clientId: "otro-dispositivo" }), resOtro);
+    assert(resOtro.lastStatus() === 400, `colisión real de nombre debe dar 400, obtuve ${resOtro.lastStatus()}`);
+    assert(resOtro.lastJson().error === "Ese nombre de usuario ya está en la sala", "mensaje de colisión real intacto");
+
+    // Reentrada por playerId (el cliente ya lo soporta y el Lobby debería
+    // enviarlo): 200 resumed, sin duplicar jugador.
+    const resByPid = makeRes();
+    await joinHandler(makeReqObj({ roomId, username: "Ana", playerId }), resByPid);
+    assert(resByPid.lastStatus() === 200 && resByPid.lastJson().resumed === true, "reentrada por playerId debe dar 200 resumed");
+    const room = await gs.getRoom(roomId);
+    assert(room.players.length === 1, `el creador no debe duplicarse, hay ${room.players.length} jugadores`);
+  });
+
+  await runTest("create sin clientId: comportamiento previo intacto (colisión con el propio nombre = 400) + clientId inválido = 400", async () => {
+    // Sin clientId, el join del creador (mismo nombre, sin playerId) no tiene
+    // con qué reconocerse: sigue dando 400. Este test documenta el contrato
+    // actual: el fix definitivo lo pone el cliente (enviar playerId en join y
+    // clientId en create); el servidor solo habilita la idempotencia.
+    const resCreate = makeRes();
+    await createHandler(makeReqObj({ username: "Beto" }), resCreate);
+    const { roomId } = resCreate.lastJson();
+    const resJoin = makeRes();
+    await joinHandler(makeReqObj({ roomId, username: "Beto", clientId: "device-beto" }), resJoin);
+    assert(resJoin.lastStatus() === 400, "sin clientId en create, el re-join por nombre debe seguir dando 400 (contrato documentado)");
+    assert(resJoin.lastJson().error === "Ese nombre de usuario ya está en la sala", "mensaje intacto");
+
+    // clientId inválido en create -> 400 (misma validación que join).
+    const resBad = makeRes();
+    await createHandler(makeReqObj({ username: "Ana", clientId: "x y z!" }), resBad);
+    assert(resBad.lastStatus() === 400, `clientId inválido debe dar 400, obtuve ${resBad.lastStatus()}`);
+    assert(resBad.lastJson().error === "clientId inválido", "mensaje de clientId inválido");
+  });
+
   console.log("\n=== Resumen ===");
   if (process.exitCode) {
     console.log("HAY FALLOS");
