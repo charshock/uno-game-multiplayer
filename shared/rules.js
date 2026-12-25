@@ -1,6 +1,15 @@
 // Reglas del juego UNO
 // Basado en UNO-EspecificacionTecnica.md de Rhea (Analista de Sistemas, Learneed)
 // Convertido de rules.ts a reglas puras de JavaScript para runtime Node.js en Vercel.
+//
+// 2026-12-25: ELIMINADO el shared/rules.ts legacy. Convivía con este archivo
+// bajo el MISMO basename y el build TS-first de Vercel (esbuild) resolvía
+// require("./rules") al .ts: producción corría las reglas viejas (sin
+// getActiveColor -> 500 en start/state tras 79e65cd) mientras los tests
+// locales (Node resuelve .js) pasaban. Un fuzz diferencial de 1427 checks
+// verificó que este archivo es conductualmente idéntico al legacy en todas
+// las funciones no cambiadas. El test 16 de test-api-flow.js vigila que no
+// vuelvan a aparecer pares .ts/.js con el mismo nombre.
 
 /* -------------------------------------------------------------
    1. Baraja

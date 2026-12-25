@@ -831,6 +831,30 @@ async function main() {
     assert(resColor.lastJson().activeColor === "red", `la respuesta de color debe traer activeColor 'red', obtuve '${resColor.lastJson().activeColor}'`);
   });
 
+  console.log("=== Test 16: sin módulos .ts que dupliquen el nombre de un .js (shadowing en builds TS-first) ===");
+  await runTest("shared/ y api/ no tienen pares .ts/.js con el mismo basename", async () => {
+    // Causa de la regresión de producción del 2026-12-25 (500 en start/state
+    // tras 79e65cd): shared/rules.ts legacy convivía con shared/rules.js y el
+    // build TS-first de Vercel (esbuild) resolvía require("./rules") al .ts,
+    // así que producción corría reglas viejas sin getActiveColor. Node local
+    // resuelve .js y los tests no lo veían. Este test impide la recurrencia.
+    const fs = require("fs");
+    const path = require("path");
+    const dirs = ["shared", "api", "api/rooms"];
+    const bad = [];
+    for (const dir of dirs) {
+      const full = path.join(__dirname, dir);
+      if (!fs.existsSync(full)) continue;
+      for (const f of fs.readdirSync(full)) {
+        if (f.endsWith(".ts")) {
+          const jsTwin = f.replace(/\.ts$/, ".js");
+          if (fs.existsSync(path.join(full, jsTwin))) bad.push(path.join(dir, f));
+        }
+      }
+    }
+    assert(bad.length === 0, `hay .ts que silencian a un .js homónimo (roto en Vercel): ${bad.join(", ")}`);
+  });
+
   console.log("\n=== Resumen ===");
   if (process.exitCode) {
     console.log("HAY FALLOS");
