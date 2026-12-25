@@ -38,12 +38,50 @@ function redisAvailable() {
   return useRedis && !redisBroken && redis !== null;
 }
 
+// Diagnóstico del estado del almacenamiento. Expone si Redis está configurado,
+// si es alcanzable y si el fallback a memoria está activo. No expone el token.
+// Se usa desde el endpoint /api/game/health para investigar el 404 de producción.
+async function getStorageStatus() {
+  const status = {
+    configured: useRedis && redis !== null, // hay env vars y cliente creado
+    reachable: null, // resultado de la operación de prueba
+    usingFallback: false, // el fallback a memoria está activo
+    error: null,
+  };
+
+  if (!useRedis || redis === null) {
+    status.reachable = false;
+    status.usingFallback = true;
+    status.error =
+      "Redis no configurado: faltan UPSTASH_REDIS_REST_URL y/o UPSTASH_REDIS_REST_TOKEN";
+    return status;
+  }
+
+  try {
+    // Operación de prueba sin efectos secundarios (clave inexistente -> null)
+    await redis.get("__uno_healthcheck__");
+    status.reachable = true;
+    status.usingFallback = redisBroken;
+    if (redisBroken) {
+      status.error =
+        "Redis alcanzable ahora, pero marcó fallos previos en esta invocación (se usó memoria)";
+    }
+  } catch (e) {
+    status.reachable = false;
+    status.usingFallback = true;
+    status.error = `Redis falló al contactar: ${(e && e.message) || String(e)}`;
+  }
+
+  return status;
+}
+
 module.exports = {
   rooms,
   // Nota: `useRedis` puede quedar desactualizado tras un fallo en runtime;
   // la lógica real usa redisAvailable(). Se exporta por compatibilidad.
   useRedis,
   uuidv4,
+  getStorageStatus,
 
   async getRoom(roomId) {
     if (redisAvailable()) {

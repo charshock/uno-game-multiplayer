@@ -103,13 +103,42 @@ async function main() {
     assert(res.lastJson().ok === true, "ok debe ser true");
   });
 
-  console.log("=== Test 4: create sala SIN username -> 400 ===");
-  await runTest("create sin username", async () => {
+  console.log("=== Test 4: create sala SIN username -> autogenera (201) ===");
+  await runTest("create sin username autogenera", async () => {
     const res = makeRes();
     const req = makeReqObj({});
     await createHandler(req, res);
-    assert(res.lastStatus() === 400, `esperaba 400, obtuve ${res.lastStatus()}`);
-    assert(res.lastJson().error === "username requerido", "error debe ser 'username requerido'");
+    assert(res.lastStatus() === 201, `esperaba 201, obtuve ${res.lastStatus()}`);
+    const data = res.lastJson();
+    assert(data.ok === true, "ok debe ser true");
+    assert(typeof data.username === "string" && data.username.startsWith("Jugador-"), `username debe autogenerarse con prefijo 'Jugador-', obtuve '${data.username}'`);
+  });
+
+  console.log("=== Test 4b: join SIN username -> autogenera (200) ===");
+  await runTest("join sin username autogenera", async () => {
+    // Crear una sala primero
+    const resCreate = makeRes();
+    await createHandler(makeReqObj({ username: "Anfitrion" }), resCreate);
+    const { roomId } = resCreate.lastJson();
+    // Unirse sin username
+    const resJoin = makeRes();
+    await joinHandler(makeReqObj({ roomId }), resJoin);
+    assert(resJoin.lastStatus() === 200, `esperaba 200, obtuve ${resJoin.lastStatus()}`);
+    const data = resJoin.lastJson();
+    assert(data.ok === true, "ok debe ser true");
+    assert(typeof data.username === "string" && data.username.startsWith("Jugador-"), `username debe autogenerarse, obtuve '${data.username}'`);
+  });
+
+  console.log("=== Test 4c: GET /api/game/health -> reporta estado del storage ===");
+  await runTest("health endpoint", async () => {
+    const res = makeRes();
+    const req = makeReqObj(null, "GET", "/api/game/health");
+    await gameHandler(req, res);
+    assert(res.lastStatus() === 200, `esperaba 200, obtuve ${res.lastStatus()}`);
+    const data = res.lastJson();
+    assert(data.ok === true, "ok debe ser true");
+    assert(data.storage && typeof data.storage.configured === "boolean", "storage.configured debe ser boolean");
+    assert(typeof data.storage.usingFallback === "boolean", "storage.usingFallback debe ser boolean");
   });
 
   console.log("=== Test 5: flujo completo crear -> unirse -> iniciar -> state -> play ===");

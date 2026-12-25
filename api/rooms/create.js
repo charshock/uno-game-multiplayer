@@ -4,6 +4,7 @@
 const { setRoom } = require("../../shared/game-state");
 const { parseRequestBody } = require("../../shared/parse-body");
 const { withErrorHandling } = require("../../shared/with-error-handling");
+const { resolveUsername } = require("../../shared/username");
 const MAX_PLAYERS = 4;
 
 function generateRoomCode() {
@@ -40,12 +41,13 @@ module.exports = withErrorHandling(async (req, res) => {
 
   const { username } = body;
 
-  if (!username || typeof username !== "string" || username.trim().length === 0) {
-    res.status(400).json({ ok: false, error: "username requerido" });
+  // Nombre opcional: si falta se autogenera; si viene se valida (longitud/caracteres).
+  const resolved = resolveUsername(username);
+  if (!resolved.ok) {
+    res.status(400).json({ ok: false, error: resolved.error });
     return;
   }
-
-  const cleanUsername = username.trim();
+  const cleanUsername = resolved.username;
 
   let roomId;
   let attempts = 0;

@@ -1,6 +1,6 @@
 // Endpoints consolidados de juego UNO: state, play, draw, turn, uno, penalty, color, poll
 // Todas las rutas /api/game/* se dirigen aquí mediante vercel.json
-const { getRoom, setRoom } = require("../shared/game-state");
+const { getRoom, setRoom, getStorageStatus } = require("../shared/game-state");
 const { parseRequestBody } = require("../shared/parse-body");
 const { withErrorHandling } = require("../shared/with-error-handling");
 const {
@@ -45,6 +45,22 @@ module.exports = withErrorHandling(async (req, res) => {
   }
 
   const path = getPath(req);
+
+  // ---------- GET /api/game/health ----------
+  // Diagnóstico del almacenamiento (Redis vs fallback a memoria). Sirve para
+  // investigar el 404 de producción tras crear/iniciar una sala: si Redis no
+  // es alcanzable, las salas se guardan en memoria por-contenedor y no se
+  // comparten entre la invocación de create y la de state.
+  if (path === "health" && req.method === "GET") {
+    const storage = await getStorageStatus();
+    res.status(200).json({
+      ok: true,
+      service: "uno-game",
+      storage,
+      timestamp: Date.now(),
+    });
+    return;
+  }
 
   // ---------- GET /api/game/state ----------
   if (path === "state" && req.method === "GET") {
