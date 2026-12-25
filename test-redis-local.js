@@ -291,11 +291,16 @@ async function main() {
     assert(foundInRedis !== null && foundInRedis.roomId === roomId, "la sala debería leerse de Redis");
     console.log("Map de memoria vacío + sala leída de Redis: otra instancia la encontraría (sin 404)");
 
-    console.log("\n=== D. Health con Redis real ===");
+    console.log("\n=== D. Health con Redis real + diagnóstico de latencia/región ===");
     const status = await gs.getStorageStatus();
     assert(status.configured === true && status.reachable === true, `health debería reportar Redis sano: ${JSON.stringify(status)}`);
     assert(status.usingFallback === false && status.inCooldown === false, "health: sin fallback ni cooldown");
-    console.log("health:", JSON.stringify({ reachable: status.reachable, usingFallback: status.usingFallback, lastError: status.lastError }));
+    // Diagnóstico de intermitencias: muestra de latencia real (ms) y región.
+    assert(status.latency && typeof status.latency.ms === "number" && status.latency.ms >= 0, `health debería incluir muestra de latencia: ${JSON.stringify(status.latency)}`);
+    assert(status.latency.ok === true, "la muestra de latencia debería ser de una operación exitosa");
+    assert("region" in status, "health debería incluir la región del contenedor");
+    assert(typeof status.probeMs === "number", `probeMs debería ser number, obtuve ${status.probeMs}`);
+    console.log("health:", JSON.stringify({ reachable: status.reachable, usingFallback: status.usingFallback, lastError: status.lastError, latency: status.latency, region: status.region, probeMs: status.probeMs }));
   } finally {
     shim.close();
     redisProc.kill("SIGTERM");

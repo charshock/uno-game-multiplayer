@@ -8,7 +8,7 @@ const { getRoom, setRoom, isRoomStale, STALE_PLAYING_MS } = require("../../share
 const { generateDeck, shuffle, drawInitialTopCard, createInitialGameState } = require("../../shared/rules");
 const { parseRequestBody } = require("../../shared/parse-body");
 const { withErrorHandling } = require("../../shared/with-error-handling");
-const { respondRoomNotFound } = require("../../shared/respond-room-not-found");
+const { respondRoomNotFound, respondStorageUnavailable } = require("../../shared/respond-room-not-found");
 
 module.exports = withErrorHandling(async (req, res) => {
   if (req.method === "OPTIONS") {
@@ -102,7 +102,18 @@ module.exports = withErrorHandling(async (req, res) => {
     lastEventId: (room.lastEventId || 0) + 1,
   };
 
-  await setRoom(roomId, updatedRoom);
+  // FAIL-LOUD EN ESCRITOR: si la escritura no llegó al almacenamiento
+  // compartido (Redis caído tras los reintentos internos), la partida NO
+  // empezó. Responder 200 acá crearía un estado fantasma: el creador vería
+  // "partida iniciada" y todos los jugadores recibirían 404/503 al entrar.
+  const write = await setRoom(roomId, updatedRoom);
+  if (!write || write.ok !== true) {
+    respondStorageUnavailable(
+      res,
+      "No pudimos iniciar la partida: el almacenamiento compartido está temporalmente no disponible. Reintentá."
+    );
+    return;
+  }
 
   res.status(200).json({
     ok: true,

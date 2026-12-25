@@ -5,6 +5,7 @@ const { setRoom } = require("../../shared/game-state");
 const { parseRequestBody } = require("../../shared/parse-body");
 const { withErrorHandling } = require("../../shared/with-error-handling");
 const { resolveUsername } = require("../../shared/username");
+const { respondStorageUnavailable } = require("../../shared/respond-room-not-found");
 const MAX_PLAYERS = 4;
 
 function generateRoomCode() {
@@ -85,7 +86,19 @@ module.exports = withErrorHandling(async (req, res) => {
     events: [],
   };
 
-  await setRoom(roomId, room);
+  // FAIL-LOUD EN ESCRITOR: setRoom reintentó Redis internamente (3 reintentos,
+  // backoff 200/400/800ms). Si igualmente no pudo escribir, la sala NO existe
+  // en el almacenamiento compartido (no se aceptó en memoria: sería una sala
+  // fantasma invisible para los demás contenedores). Responder 201 acá sería
+  // mentir: el creador vería "Sala creada" y luego un 404 al entrar al juego.
+  const write = await setRoom(roomId, room);
+  if (!write || write.ok !== true) {
+    respondStorageUnavailable(
+      res,
+      "No pudimos crear la sala: el almacenamiento compartido está temporalmente no disponible. Reintentá en unos segundos."
+    );
+    return;
+  }
 
   return res.status(201).json({
     ok: true,

@@ -13,7 +13,7 @@ const { getRoom, setRoom, isRoomStale } = require("../../shared/game-state");
 const { parseRequestBody } = require("../../shared/parse-body");
 const { withErrorHandling } = require("../../shared/with-error-handling");
 const { resolveUsername, generateDefaultUsername } = require("../../shared/username");
-const { respondRoomNotFound } = require("../../shared/respond-room-not-found");
+const { respondRoomNotFound, respondStorageUnavailable } = require("../../shared/respond-room-not-found");
 const MAX_PLAYERS = 4;
 
 function generatePlayerId() {
@@ -89,6 +89,10 @@ module.exports = withErrorHandling(async (req, res) => {
   );
   if (existingPlayer) {
     const roomWithActivity = { ...room, lastActivityAt: Date.now() };
+    // Best-effort: esta escritura SOLO refresca lastActivityAt. La sala ya
+    // existe en el almacenamiento compartido (la acabamos de leer de ahí), así
+    // que si el refresco falla la reentrada sigue siendo veraz: el jugador SÍ
+    // está en la sala y su estado se sirve igual. No se aplica fail-loud acá.
     await setRoom(roomId, roomWithActivity);
     // Seguridad: la reentrada puede ocurrir con la sala EN JUEGO, así que nunca
     // se devuelven las manos ajenas. Cada jugador ve su mano vía /api/game/state.
@@ -190,7 +194,18 @@ module.exports = withErrorHandling(async (req, res) => {
     lastEventId: (room.lastEventId || 0) + 1,
   };
 
-  await setRoom(roomId, updatedRoom);
+  // FAIL-LOUD EN ESCRITOR: si la escritura no llegó al almacenamiento
+  // compartido (Redis caído tras los reintentos internos), el jugador NO
+  // quedó en la sala. Responder 200 acá crearía un jugador fantasma: creería
+  // que unió y el state/juego lo seguiría sin ver.
+  const write = await setRoom(roomId, updatedRoom);
+  if (!write || write.ok !== true) {
+    respondStorageUnavailable(
+      res,
+      "No pudimos unirte a la sala: el almacenamiento compartido está temporalmente no disponible. Reintentá."
+    );
+    return;
+  }
 
   res.status(200).json({
     ok: true,

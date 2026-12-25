@@ -3,7 +3,7 @@
 const { getRoom, setRoom, getStorageStatus, isRoomStale } = require("../shared/game-state");
 const { parseRequestBody } = require("../shared/parse-body");
 const { withErrorHandling } = require("../shared/with-error-handling");
-const { respondRoomNotFound } = require("../shared/respond-room-not-found");
+const { respondRoomNotFound, respondStorageUnavailable } = require("../shared/respond-room-not-found");
 const {
   validatePlayCard, applyCardPlay,
   validateDrawCard, applyDrawCard,
@@ -88,6 +88,22 @@ function getPath(req) {
   const url = req.url || "";
   const base = url.split("?")[0];
   return base.replace(/\/api\/game\/?/, "").toLowerCase();
+}
+
+// Persiste la sala mutada con fail-loud: setRoom reintentó Redis internamente
+// (3 reintentos, backoff 200/400/800ms). Si igualmente no pudo escribir, la
+// acción NO ocurrió en el almacenamiento compartido y respondemos 503
+// retryable: anunciar éxito crearía un estado fantasma (la carta jugada/robada
+// solo existiría en la memoria de este contenedor y el resto la seguiría sin
+// ver). Devuelve true si la escritura quedó persistente.
+async function persistRoomOrFail(res, roomId, room) {
+  const write = await setRoom(roomId, room);
+  if (write && write.ok === true) return true;
+  respondStorageUnavailable(
+    res,
+    "No pudimos guardar la acción: el almacenamiento compartido está temporalmente no disponible. Reintentá."
+  );
+  return false;
 }
 
 module.exports = withErrorHandling(async (req, res) => {
@@ -289,7 +305,7 @@ module.exports = withErrorHandling(async (req, res) => {
     }
     const { room: updatedRoom, penaltyCards, unoRequired } = applyCardPlay(room, playerId, cardId, chosenColor);
     const roomWithEvent = addEvent(updatedRoom, "cardPlayed", playerId, { cardId, chosenColor, penaltyCards, unoRequired, currentPlayerId: updatedRoom.gameState.currentPlayerId });
-    await setRoom(roomId, roomWithEvent);
+    if (!(await persistRoomOrFail(res, roomId, roomWithEvent))) return;
     res.status(200).json({
       ok: true, roomId, currentPlayerId: updatedRoom.gameState.currentPlayerId,
       topCard: updatedRoom.gameState.topCard, penaltyCards, unoRequired,
@@ -315,7 +331,7 @@ module.exports = withErrorHandling(async (req, res) => {
     }
     const { room: updatedRoom, drawnCard } = applyDrawCard(room, playerId);
     const roomWithEvent = addEvent(updatedRoom, "cardDrawn", playerId, { drawnCard: drawnCard ? { id: drawnCard.id, color: drawnCard.color, value: drawnCard.value } : null, drawPenalty: updatedRoom.gameState.drawPenalty });
-    await setRoom(roomId, roomWithEvent);
+    if (!(await persistRoomOrFail(res, roomId, roomWithEvent))) return;
     res.status(200).json({
       ok: true, roomId,
       drawnCard: drawnCard ? { id: drawnCard.id, color: drawnCard.color, value: drawnCard.value } : null,
@@ -333,7 +349,7 @@ module.exports = withErrorHandling(async (req, res) => {
     }
     const updatedRoom = advanceTurn(room);
     const roomWithEvent = addEvent(updatedRoom, "turnAdvanced", playerId, { currentPlayerId: updatedRoom.gameState.currentPlayerId });
-    await setRoom(roomId, roomWithEvent);
+    if (!(await persistRoomOrFail(res, roomId, roomWithEvent))) return;
     res.status(200).json({ ok: true, roomId, currentPlayerId: updatedRoom.gameState.currentPlayerId, message: "Turno avanzado" });
     return;
   }
@@ -351,7 +367,7 @@ module.exports = withErrorHandling(async (req, res) => {
     }
     const updatedRoom = applyDeclareUno(room, playerId);
     const roomWithEvent = addEvent(updatedRoom, "unoDeclared", playerId, {});
-    await setRoom(roomId, roomWithEvent);
+    if (!(await persistRoomOrFail(res, roomId, roomWithEvent))) return;
     res.status(200).json({ ok: true, roomId, playerId, message: "UNO declarado" });
     return;
   }
@@ -368,7 +384,7 @@ module.exports = withErrorHandling(async (req, res) => {
     }
     const updatedRoom = applyUnoPenalty(room, playerId);
     const roomWithEvent = addEvent(updatedRoom, "unoPenalty", playerId, { penaltyCards: 2 });
-    await setRoom(roomId, roomWithEvent);
+    if (!(await persistRoomOrFail(res, roomId, roomWithEvent))) return;
     res.status(200).json({ ok: true, roomId, playerId, message: "Penalidad aplicada: roba 2 cartas" });
     return;
   }
@@ -392,7 +408,7 @@ module.exports = withErrorHandling(async (req, res) => {
     }
     const updatedRoom = applyChooseColor(room, playerId, color);
     const roomWithEvent = addEvent(updatedRoom, "colorChosen", playerId, { color });
-    await setRoom(roomId, roomWithEvent);
+    if (!(await persistRoomOrFail(res, roomId, roomWithEvent))) return;
     res.status(200).json({ ok: true, roomId, topCard: updatedRoom.gameState.topCard, message: "Color elegido" });
     return;
   }

@@ -28,4 +28,19 @@ function respondRoomNotFound(res) {
   });
 }
 
-module.exports = { respondRoomNotFound };
+// 503 para el lado ESCRITOR: la escritura NO llegó al almacenamiento
+// compartido (Redis caído incluso tras los reintentos internos con backoff
+// 200/400/800ms de setRoom/deleteRoom). La acción NO ocurrió y el handler no
+// debe responder éxito: hacerlo crearía un estado fantasma que solo existe en
+// la memoria de este contenedor y que ningún otro contenedor (ni ninguna
+// lectura sana) va a ver. El modo memoria pura (Redis sin configurar) nunca
+// llega acá: sus escrituras son exitosas por definición.
+function respondStorageUnavailable(res, error) {
+  res.status(503).json({
+    ok: false,
+    retryable: true,
+    error: error || "Almacenamiento temporalmente no disponible, reintentá",
+  });
+}
+
+module.exports = { respondRoomNotFound, respondStorageUnavailable };

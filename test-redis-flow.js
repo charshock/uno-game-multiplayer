@@ -22,13 +22,30 @@ class StrictMockRedis {
       throw new Error("StrictMockRedis: url y token requeridos");
     }
     // Fallos inyectados para probar resiliencia (0 = sin fallos)
-    this.failNext = 0;
+    this.failNext = 0; // próximos N fallos en CUALQUIER operación
+    this.failCounts = { get: 0, set: 0, del: 0 }; // fallos por tipo de operación
+  }
+
+  // Inyecta `times` fallos en una operación concreta (get/set/del) sin tocar
+  // las demás: permite fallar SOLO la escritura (setRoom) dejando las lecturas
+  // funcionales, para probar el fail-loud del lado escritor aisladamente.
+  failOp(op, times = 1) {
+    if (!(op in this.failCounts)) {
+      throw new Error(`failOp: operación desconocida '${op}'`);
+    }
+    this.failCounts[op] += times;
   }
 
   _maybeFail(op) {
     if (this.failNext > 0) {
       this.failNext--;
       const err = new Error(`fetch failed: simulated ${op} outage`);
+      err.name = "TypeError";
+      throw err;
+    }
+    if (this.failCounts[op] > 0) {
+      this.failCounts[op]--;
+      const err = new Error(`fetch failed: simulated ${op} outage (op-specific)`);
       err.name = "TypeError";
       throw err;
     }
@@ -205,39 +222,55 @@ async function main() {
   assert(state2.gameState && state2.gameState.topCard, "state debería tener gameState.topCard");
   console.log("state tras iniciar OK: la sala SE encuentra");
 
-  console.log("\n=== 6. Resiliencia: fallo transitorio + cooldown + recuperación ===");
-  // Simulamos un fallo de red (como en Vercel): el fallback a memoria responde
-  // y tras el cooldown (15s) Redis se reintenta solo, sin envenenar al contenedor.
+  console.log("\n=== 6. Escrituras a prueba de fallos: reintentos + recuperación ===");
+  // Simulamos fallos de red (como en Vercel). Las ESCRITURAS reintentan Redis
+  // internamente (WRITE_MAX_ATTEMPTS con backoff 200/400/800ms) antes de
+  // rendirse; si se rinden, NO aceptan la memoria (sala fantasma) y devuelven
+  // ok:false para que el handler responda 503 (fail-loud).
   const realDateNow = Date.now;
   let fakeNow = realDateNow();
   Date.now = () => fakeNow;
   try {
-    // Inyectar un fallo en la próxima operación del mock:
-    mockInstance.failNext = 1;
-    await gs.setRoom("FAILTEST", { id: "FAILTEST", players: [] });
-    // El set falló -> fallback a memoria + cooldown activo
-    assert(gs.rooms.has("FAILTEST"), "la sala debería quedar en memoria tras el fallo");
-    assert(!mockInstance.store.has("room:FAILTEST"), "el store de Redis NO debería tener la sala (set falló)");
+    // 6a. Fallo transitorio ÚNICO en el set: absorbido por el reintento.
+    // El usuario nunca lo nota: la sala nace en Redis y setRoom reporta ok.
+    mockInstance.failOp("set", 1);
+    const r1 = await gs.setRoom("FAILTEST", { roomId: "FAILTEST", players: [] });
+    assert(r1.ok === true, `setRoom debería recuperarse con reintento, obtuve ${JSON.stringify(r1)}`);
+    assert(r1.attempts === 2, `debería tener éxito en el intento 2, obtuve ${r1.attempts}`);
+    assert(mockInstance.store.has("room:FAILTEST"), "la sala debería estar en Redis tras el reintento");
+    assert(!gs.rooms.has("FAILTEST"), "la sala NO debería ir a memoria (sin fantasmas)");
+    assert(gs.isStorageDegraded() === false, "un fallo absorbido por reintento no degrada el almacenamiento");
+    console.log("6a. fallo transitorio absorbido por reintento: ok en intento 2, sala en Redis, sin degradación");
 
-    // Durante el cooldown: getRoom usa memoria y la encuentra
-    const foundDuringCooldown = await gs.getRoom("FAILTEST");
-    assert(foundDuringCooldown !== null, "durante el cooldown, getRoom debería leer de memoria");
-    console.log("fallo transitorio: fallback a memoria OK, sala encontrada durante cooldown");
+    // 6b. Fallo sostenido (todos los intentos fallan): ok:false y NINGÚN
+    // fantasma: la sala no queda en Redis ni en la memoria de este contenedor.
+    mockInstance.failOp("set", gs.WRITE_MAX_ATTEMPTS);
+    const r2 = await gs.setRoom("GHOSTTEST", { roomId: "GHOSTTEST", players: [] });
+    assert(r2.ok === false, `setRoom debería reportar ok:false tras agotar reintentos, obtuve ${JSON.stringify(r2)}`);
+    assert(r2.attempts === gs.WRITE_MAX_ATTEMPTS, `debería intentar ${gs.WRITE_MAX_ATTEMPTS} veces, obtuve ${r2.attempts}`);
+    assert(!mockInstance.store.has("room:GHOSTTEST"), "la sala NO debería estar en Redis (la escritura falló)");
+    assert(!gs.rooms.has("GHOSTTEST"), "la sala NO debería estar en memoria tampoco (sin sala fantasma)");
+    assert(gs.isStorageDegraded() === true, "el fallo sostenido degrada el almacenamiento (lecturas -> 503)");
+    console.log("6b. fallo sostenido: ok:false, sin fantasma en memoria, almacenamiento degradado para lecturas");
 
-    // Avanzar el reloj más allá del cooldown -> Redis se reintenta
-    fakeNow += gs.REDIS_COOLDOWN_MS + 1000;
-    await gs.setRoom("RECOVERED", { id: "RECOVERED", players: [] });
-    assert(mockInstance.store.has("room:RECOVERED"), "tras el cooldown, setRoom debería escribir en Redis de nuevo");
-    assert(!gs.rooms.has("RECOVERED"), "tras el cooldown, la sala NO debería ir a memoria");
-    console.log("recuperación tras cooldown: Redis se reintentó y funcionó (sin envenenamiento permanente)");
+    // 6c. Recuperación: pasado el backoff de 2s del primer fallo lógico, las
+    // escrituras vuelven a Redis (sin envenenamiento permanente).
+    fakeNow += gs.REDIS_RETRY_BASE_MS + 100;
+    const r3 = await gs.setRoom("RECOVERED", { roomId: "RECOVERED", players: [] });
+    assert(r3.ok === true, `tras el backoff, setRoom debería funcionar, obtuve ${JSON.stringify(r3)}`);
+    assert(mockInstance.store.has("room:RECOVERED"), "tras la recuperación, setRoom debería escribir en Redis");
+    assert(!gs.rooms.has("RECOVERED"), "tras la recuperación, la sala NO debería ir a memoria");
+    console.log("6c. recuperación: Redis se reintentó y funcionó (sin envenenamiento permanente)");
 
-    // El health reporta el último error real (sin token)
+    // 6d. El health reporta el último error real (sin token) y cuántos
+    // intentos físicos lo originaron.
     const status = await gs.getStorageStatus();
     assert(status.reachable === true, "health: Redis debería estar alcanzable");
     assert(status.inCooldown === false, "health: ya no debería estar en cooldown");
     assert(status.lastError !== null && status.lastError.operation === "setRoom", `health: lastError debería registrar el fallo de setRoom, obtuve ${JSON.stringify(status.lastError)}`);
+    assert(status.lastError.attempts === gs.WRITE_MAX_ATTEMPTS, `lastError debería conservar los intentos físicos (${gs.WRITE_MAX_ATTEMPTS}), obtuve ${status.lastError.attempts}`);
     assert(!status.lastError.message.includes("mock-token"), "lastError no debería exponer el token");
-    console.log("health con lastError:", JSON.stringify({ reachable: status.reachable, lastError: status.lastError.operation }));
+    console.log("6d. health con lastError:", JSON.stringify({ reachable: status.reachable, lastError: status.lastError.operation, attempts: status.lastError.attempts }));
   } finally {
     Date.now = realDateNow;
   }
@@ -322,26 +355,28 @@ async function main() {
     }
   }
 
-  console.log("\n=== 8. Backoff adaptativo: 2s el primer fallo, duplica con consecutivos ===");
+  console.log("\n=== 8. Backoff adaptativo: 2s el primer fallo lógico, duplica con consecutivos ===");
   {
     const realDateNow = Date.now;
     // +120s (más que la sección 7): mismo motivo, aritmética autoconsistente.
     let fakeNow = realDateNow() + 120_000;
     Date.now = () => fakeNow;
     try {
-      // Fallo #1 -> backoff 2s
-      mockInstance.failNext = 1;
+      // Fallo lógico #1: los WRITE_MAX_ATTEMPTS intentos físicos fallan.
+      // A pesar de los 4 fallos físicos, el contador escala de a UNO (el
+      // backoff de lecturas no debe multiplicarse por los reintentos internos).
+      mockInstance.failOp("set", gs.WRITE_MAX_ATTEMPTS);
       await gs.setRoom("BACKOFF1", { roomId: "BACKOFF1" });
-      assert(gs.isStorageDegraded() === true, "tras fallo #1 debe estar degradado");
+      assert(gs.isStorageDegraded() === true, "tras fallo lógico #1 debe estar degradado");
 
       // Pasan 2.1s -> disponible de nuevo (fallo único NO ciega 15s)
       fakeNow += 2100;
       assert(gs.isStorageDegraded() === false, "tras 2s del primer fallo, Redis debe reintentarse");
 
-      // Fallo #2 consecutivo -> backoff duplica a 4s
-      mockInstance.failNext = 1;
+      // Fallo lógico #2 consecutivo -> backoff duplica a 4s
+      mockInstance.failOp("set", gs.WRITE_MAX_ATTEMPTS);
       await gs.setRoom("BACKOFF2", { roomId: "BACKOFF2" });
-      assert(gs.isStorageDegraded() === true, "tras fallo #2 consecutivo debe estar degradado");
+      assert(gs.isStorageDegraded() === true, "tras fallo lógico #2 consecutivo debe estar degradado");
       fakeNow += 2100;
       assert(gs.isStorageDegraded() === true, `a los 2.1s del fallo #2 el backoff (4s) sigue activo`);
       fakeNow += 2000;
@@ -353,8 +388,159 @@ async function main() {
       assert(status.reachable === true, "Redis alcanzable tras éxitos");
       assert(status.consecutiveFailures === 0, `contador de fallos consecutivos reiniciado, obtuve ${status.consecutiveFailures}`);
       assert(status.lastError && status.lastError.consecutiveFailures === 2, `lastError conserva el diagnóstico (2 fallos seguidos), obtuve ${JSON.stringify(status.lastError)}`);
+      assert(status.lastError.attempts === gs.WRITE_MAX_ATTEMPTS, `lastError conserva los intentos físicos, obtuve ${status.lastError.attempts}`);
       assert(mockInstance.store.has("room:BACKOFF3"), "BACKOFF3 quedó en Redis");
-      console.log("backoff adaptativo: 2s -> 4s (consecutivo) -> reset con éxito; lastError conservado");
+      console.log("backoff adaptativo: 2s -> 4s (consecutivo) -> reset con éxito; lastError conserva fallos lógicos + intentos");
+    } finally {
+      Date.now = realDateNow;
+    }
+  }
+
+  console.log("\n=== 9. Escritor fail-loud (handlers) + flujo CPU simulado + diagnóstico ===");
+  {
+    const realDateNow = Date.now;
+    // +240s: aislado de las secciones anteriores (aritmética autoconsistente).
+    let fakeNow = realDateNow() + 240_000;
+    Date.now = () => fakeNow;
+    try {
+      assert(gs.rooms.size === 0, `la memoria debería empezar vacía, tiene ${gs.rooms.size}`);
+
+      // 9a. Create con fallo transitorio de escritura ABSORBIDO por reintento:
+      // 201 y la sala nace en Redis. El usuario nunca nota el fallo.
+      mockInstance.failOp("set", 1);
+      const resCreate = makeRes();
+      await createHandler(reqPost({ username: "Ana" }, "/api/rooms/create"), resCreate);
+      assert(resCreate.lastStatus() === 201, `create con fallo transitorio debería dar 201, obtuve ${resCreate.lastStatus()} (${JSON.stringify(resCreate.lastJson())})`);
+      const { roomId, playerId } = resCreate.lastJson();
+      assert(mockInstance.store.has(`room:${roomId}`), "la sala debería estar en Redis (el reintento funcionó)");
+      assert(gs.rooms.size === 0, "nada debería ir a memoria");
+      assert(gs.isStorageDegraded() === false, "un fallo absorbido no degrada");
+      console.log("9a. create con fallo transitorio de escritura: 201, sala en Redis (reintento la absorbió)");
+
+      // 9b. Escritor con fallo SOSTENIDO: create -> 503 retryable y NINGÚN
+      // fantasma: la sala no existe en Redis ni en la memoria de este
+      // contenedor. La API no miente con un 201.
+      mockInstance.failOp("set", gs.WRITE_MAX_ATTEMPTS);
+      const resCreateFail = makeRes();
+      await createHandler(reqPost({ username: "Fantasma" }, "/api/rooms/create"), resCreateFail);
+      assert(resCreateFail.lastStatus() === 503, `escritor degradado debería dar 503, obtuve ${resCreateFail.lastStatus()}`);
+      const bodyFail = resCreateFail.lastJson();
+      assert(bodyFail.ok === false && bodyFail.retryable === true, `503 debería ser retryable, obtuve ${JSON.stringify(bodyFail)}`);
+      assert(bodyFail.notFound === undefined, "503 no debe marcar notFound");
+      assert(gs.rooms.size === 0, "la sala fallida NO debería quedar en memoria (sin sala fantasma)");
+      console.log("9b. create con fallo sostenido de escritura: 503 retryable, sin fantasma en memoria");
+
+      // 9b-bis. join con lectura sana y escritura caída: 503 y el jugador NO
+      // queda agregado (la sala en Redis sigue con 1 jugador).
+      fakeNow += 2100; // pasa el backoff de 2s del fallo anterior
+      mockInstance.failOp("set", gs.WRITE_MAX_ATTEMPTS);
+      const resJoinFail = makeRes();
+      await joinHandler(reqPost({ roomId, username: "Beto" }, "/api/rooms/join"), resJoinFail);
+      assert(resJoinFail.lastStatus() === 503, `join con escritura caída debería dar 503, obtuve ${resJoinFail.lastStatus()}`);
+      assert(resJoinFail.lastJson().retryable === true, "join 503 retryable");
+      const storedAfterJoinFail = JSON.parse(mockInstance.store.get(`room:${roomId}`));
+      assert(storedAfterJoinFail.players.length === 1, `join fallido NO debería agregar jugador, obtuve ${storedAfterJoinFail.players.length}`);
+      console.log("9b-bis. join con escritura caída: 503 retryable, sala intacta en Redis (1 jugador)");
+
+      // 9b-ter. start con escritura caída: 503 y la partida NO arranca.
+      fakeNow += 2100;
+      mockInstance.failOp("set", gs.WRITE_MAX_ATTEMPTS);
+      const resStartFail = makeRes();
+      await startHandler(reqPost({ roomId, playerId }, "/api/rooms/start"), resStartFail);
+      assert(resStartFail.lastStatus() === 503, `start con escritura caída debería dar 503, obtuve ${resStartFail.lastStatus()}`);
+      assert(resStartFail.lastJson().retryable === true, "start 503 retryable");
+      const storedAfterStartFail = JSON.parse(mockInstance.store.get(`room:${roomId}`));
+      assert(storedAfterStartFail.status === "waiting", `start fallido NO debería iniciar la partida, obtuve ${storedAfterStartFail.status}`);
+      assert(gs.rooms.size === 0, "sigue sin fantasmas en memoria");
+      console.log("9b-ter. start con escritura caída: 503 retryable, sala sigue 'waiting' en Redis");
+
+      // 9c. Recuperación completa tras los fallos del escritor.
+      fakeNow += 8100; // cubre el backoff máximo alcanzado (<=8s con cf<=3)
+      const resJoin2 = makeRes();
+      await joinHandler(reqPost({ roomId, username: "Beto" }, "/api/rooms/join"), resJoin2);
+      assert(resJoin2.lastStatus() === 200, `join tras recuperación debería dar 200, obtuve ${resJoin2.lastStatus()}`);
+      const resStart2 = makeRes();
+      await startHandler(reqPost({ roomId, playerId }, "/api/rooms/start"), resStart2);
+      assert(resStart2.lastStatus() === 200, `start tras recuperación debería dar 200, obtuve ${resStart2.lastStatus()}`);
+      assert(resStart2.lastJson().status === "playing", "partida iniciada tras recuperación");
+      console.log("9c. recuperación: join y start vuelven a 200 tras los fallos del escritor");
+
+      // 9d. FLUJO CPU SIMULADO (lado servidor): create -> start con 1 jugador
+      // -> state -> jugada del "CPU". Es el flujo que "Jugar vs CPU" usaría
+      // si el cliente creara una sala real en el servidor (hoy NO lo hace:
+      // el cliente genera un código local que el servidor nunca conocerá;
+      // ver reporte a Ivory). El servidor soporta el flujo de punta a punta.
+      // El reparto es aleatorio: con probabilidad no despreciable la mano de 7
+      // cartas no tiene ninguna carta que matchee el descarte ni comodín
+      // (estado legítimo: sin jugadas posibles). Para estable, se intenta
+      // hasta en 6 salas hasta encontrar una con mano jugable (P(fallar las
+      // 6) despreciable) — el create/start/state de CADA intento se valida.
+      let cpu = null;
+      let cpuState = null;
+      let candidate = null;
+      let top = null;
+      for (let attempt = 1; attempt <= 6 && !candidate; attempt++) {
+        const resCpu = makeRes();
+        await createHandler(reqPost({ username: "CPU Player" }, "/api/rooms/create"), resCpu);
+        assert(resCpu.lastStatus() === 201, `create del flujo CPU debería dar 201, obtuve ${resCpu.lastStatus()}`);
+        const room = resCpu.lastJson();
+        const resCpuStart = makeRes();
+        await startHandler(reqPost({ roomId: room.roomId, playerId: room.playerId }, "/api/rooms/start"), resCpuStart);
+        assert(resCpuStart.lastStatus() === 200, `start con 1 jugador (sala CPU) debería dar 200, obtuve ${resCpuStart.lastStatus()} (${JSON.stringify(resCpuStart.lastJson())})`);
+        assert(resCpuStart.lastJson().status === "playing", "partida CPU iniciada");
+        const resCpuState = makeRes();
+        await gameHandler(
+          reqGet(`/api/game/state?roomId=${room.roomId}&playerId=${room.playerId}`, { roomId: room.roomId, playerId: room.playerId }),
+          resCpuState
+        );
+        assert(resCpuState.lastStatus() === 200, `state del flujo CPU debería dar 200, obtuve ${resCpuState.lastStatus()}`);
+        const s = resCpuState.lastJson();
+        assert(s.status === "playing" && Array.isArray(s.myHand) && s.myHand.length === 7, `state CPU debería tener 7 cartas, obtuve ${s.myHand && s.myHand.length}`);
+        assert(s.gameState.currentPlayerId === room.playerId, "con 1 jugador el turno es del único jugador");
+        cpu = room;
+        cpuState = s;
+        top = s.gameState.topCard;
+        const matches = s.myHand.filter((c) => c.color !== "wild" && (c.color === top.color || c.value === top.value));
+        candidate = matches.find((c) => /^[0-9]$/.test(c.value)) || matches[0] || s.myHand.find((c) => c.color === "wild");
+      }
+      assert(
+        candidate,
+        `en 6 intentos debería haber una sala con mano jugable (mano: ${cpuState.myHand.map((c) => c.color + c.value).join(",")}; descarte: ${top.color} ${top.value})`
+      );
+      console.log(`9d. flujo CPU simulado: sala con mano jugable encontrada (descarte: ${top.color} ${top.value}, jugada: ${candidate.color} ${candidate.value})`);
+      const chosenColor = candidate.color === "wild" ? "red" : undefined;
+      const resCpuPlay = makeRes();
+      await gameHandler(reqPost({ roomId: cpu.roomId, playerId: cpu.playerId, cardId: candidate.id, chosenColor }, "/api/game/play"), resCpuPlay);
+      assert(resCpuPlay.lastStatus() === 200, `jugada válida del CPU debería dar 200, obtuve ${resCpuPlay.lastStatus()} (${JSON.stringify(resCpuPlay.lastJson())})`);
+      // El state posterior refleja la jugada (la escritura quedó persistente).
+      const resCpuState2 = makeRes();
+      await gameHandler(
+        reqGet(`/api/game/state?roomId=${cpu.roomId}&playerId=${cpu.playerId}`, { roomId: cpu.roomId, playerId: cpu.playerId }),
+        resCpuState2
+      );
+      assert(resCpuState2.lastStatus() === 200, "state posterior a la jugada debería dar 200");
+      // Si la jugada dejó penalidad de robo y sigue el turno del jugador, el
+      // draw es válido (200); si no, el servidor la rechaza correctamente.
+      const s2 = resCpuState2.lastJson();
+      if (s2.gameState.drawPenalty > 0 && s2.gameState.currentPlayerId === cpu.playerId) {
+        const resCpuDraw = makeRes();
+        await gameHandler(reqPost({ roomId: cpu.roomId, playerId: cpu.playerId }, "/api/game/draw"), resCpuDraw);
+        assert(resCpuDraw.lastStatus() === 200, `draw con penalidad activa debería dar 200, obtuve ${resCpuDraw.lastStatus()} (${JSON.stringify(resCpuDraw.lastJson())})`);
+        console.log("9d. flujo CPU simulado: create -> start(1p) -> state -> play -> state -> draw: TODO 200");
+      } else {
+        console.log("9d. flujo CPU simulado: create -> start(1p) -> state -> play -> state: TODO 200 (sin penalidad activa para draw)");
+      }
+
+      // 9e. Diagnóstico de intermitencias en health: muestra de latencia de la
+      // última operación Redis y región del contenedor.
+      const status = await gs.getStorageStatus();
+      assert(status.reachable === true, "health: Redis alcanzable");
+      assert(status.latency && typeof status.latency.ms === "number" && status.latency.ms >= 0, `health debería incluir muestra de latencia, obtuve ${JSON.stringify(status.latency)}`);
+      assert(status.latency.ok === true, "la muestra de latencia debería ser de una operación exitosa");
+      assert("region" in status, "health debería incluir la región del contenedor");
+      assert(typeof status.probeMs === "number", `probeMs debería ser number, obtuve ${status.probeMs}`);
+      assert(gs.rooms.size === 0, "ninguna fuga a memoria en todo el flujo");
+      console.log("9e. health diagnóstico:", JSON.stringify({ reachable: status.reachable, latency: status.latency, region: status.region, probeMs: status.probeMs }));
     } finally {
       Date.now = realDateNow;
     }
@@ -367,6 +553,9 @@ async function main() {
   console.log("y cooldown en vez de latch permanente.");
   console.log("Además: fallo transitorio -> 503 retryable (no 404 que miente) y");
   console.log("backoff de 2s para el primer fallo (ventana de ceguera reducida).");
+  console.log("Escrituras a prueba de fallos: reintentos internos 200/400/800ms y");
+  console.log("fail-loud 503 si Redis sigue caído (sin salas fantasmas en memoria).");
+  console.log("Flujo CPU simulado lado servidor: create -> start(1p) -> state -> play.");
 }
 
 main().catch((e) => {
