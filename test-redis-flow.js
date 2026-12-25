@@ -208,7 +208,16 @@ async function main() {
   await startHandler(reqPost({ roomId, playerId: creatorId }, "/api/rooms/start"), resStart);
   assert(resStart.lastStatus() === 200, `start debería dar 200, obtuve ${resStart.lastStatus()} (${JSON.stringify(resStart.lastJson())})`);
   assert(resStart.lastJson().status === "playing", "status debería ser playing tras iniciar");
-  console.log("partida iniciada OK");
+  // Respuesta de start SANEADA (misma proyección segura que state/poll, antes
+  // traía las manos CRUDAS de todos): gameState sin players/deck, players con
+  // handSize y myHand con la mano propia del creador.
+  const startBody = resStart.lastJson();
+  assert(!("deck" in startBody.gameState) && !("players" in startBody.gameState), "start: gameState saneado (sin deck ni players)");
+  for (const p of startBody.players) {
+    assert(!("hand" in p) && typeof p.handSize === "number", `start: players saneados (${p.username})`);
+  }
+  assert(Array.isArray(startBody.myHand) && startBody.myHand.length === 7, `start: myHand propio con 7 cartas, obtuve ${startBody.myHand && startBody.myHand.length}`);
+  console.log("partida iniciada OK (respuesta saneada: myHand propio + handSize ajenos)");
 
   console.log("\n=== 5. GET /api/game/state tras iniciar (bug 2 reportado) ===");
   const resState2 = makeRes();

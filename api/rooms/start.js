@@ -9,6 +9,7 @@ const { generateDeck, shuffle, drawInitialTopCard, createInitialGameState } = re
 const { parseRequestBody } = require("../../shared/parse-body");
 const { withErrorHandling } = require("../../shared/with-error-handling");
 const { respondRoomNotFound, respondStorageUnavailable } = require("../../shared/respond-room-not-found");
+const { buildSafePlayers, buildSafeGameState } = require("../../shared/safe-projections");
 
 module.exports = withErrorHandling(async (req, res) => {
   if (req.method === "OPTIONS") {
@@ -115,12 +116,20 @@ module.exports = withErrorHandling(async (req, res) => {
     return;
   }
 
+  // RESPUESTA SANEA DA (misma proyección segura que state/poll): antes traía
+  // el gameState CRUDO con las manos de TODOS los jugadores y el mazo
+  // restante — quien inicia (o cualquier cliente) se llevaba la partida
+  // entera. Ahora: gameState sin `players` ni `deck` (deckSize público),
+  // players con handSize (nunca la mano) y `myHand` con la mano PROPIA del
+  // creador (legítimo: es su información).
+  const creator = updatedRoom.players.find((p) => p.playerId === playerId);
   res.status(200).json({
     ok: true,
     roomId,
     status: "playing",
-    gameState,
-    players: updatedRoom.players,
+    gameState: buildSafeGameState(updatedRoom.gameState),
+    players: buildSafePlayers(updatedRoom.players),
+    myHand: (creator && creator.hand) || [],
     restarted: isRestart,
     message: isRestart
       ? "Partida reiniciada (la anterior quedó sin actividad)"

@@ -4,6 +4,7 @@ const { getRoom, setRoom, getStorageStatus, isRoomStale } = require("../shared/g
 const { parseRequestBody } = require("../shared/parse-body");
 const { withErrorHandling } = require("../shared/with-error-handling");
 const { respondRoomNotFound, respondStorageUnavailable } = require("../shared/respond-room-not-found");
+const { buildSafePlayers, buildSafeGameState, buildSafeEvents } = require("../shared/safe-projections");
 const {
   validatePlayCard, applyCardPlay,
   validateDrawCard, applyDrawCard,
@@ -38,51 +39,10 @@ function addEvent(room, type, playerId, payload) {
 
 const parseBody = parseRequestBody;
 
-// ---- Proyecciones seguras compartidas por state y poll ----
-// Criterio único: los clientes nunca reciben las manos ajenas ni el mazo
-// restante; solo información pública (topCard, tamanos, turno, UNO pendiente).
-
-// Jugadores seguros: datos públicos + handSize. La mano de cada jugador viaja
-// solo en `myHand` (la suya propia) en la respuesta de state/poll.
-function buildSafePlayers(players) {
-  return (players || []).map((p) => ({
-    playerId: p.playerId,
-    username: p.username,
-    isCreator: p.isCreator,
-    handSize: (p.hand || []).length,
-    hasUnoDeclared: p.hasUnoDeclared,
-    reaction: p.reaction,
-  }));
-}
-
-// gameState seguro: sin `players` (manos de todos) ni `deck` (mazo restante).
-function buildSafeGameState(gameState) {
-  if (!gameState) return null;
-  return {
-    currentPlayerId: gameState.currentPlayerId,
-    direction: gameState.direction,
-    topCard: gameState.topCard,
-    deckSize: gameState.deck.length,
-    discardPileSize: gameState.discardPile.length,
-    unoRequired: gameState.unoRequired,
-    drawPenalty: gameState.drawPenalty,
-    winnerId: gameState.winnerId,
-  };
-}
-
-// Eventos seguros para poll: el evento cardDrawn NO debe revelar qué carta se
-// robó (información oculta: solo quien roba la conoce). Se conserva el aviso
-// público de "X robó una carta" con drawnCard: null. El resto de payloads es
-// público por naturaleza (carta jugada -> descarte visible, color elegido,
-// turno, penalidad).
-function buildSafeEvents(events) {
-  return (events || []).map((e) => {
-    if (e && e.type === "cardDrawn" && e.payload && e.payload.drawnCard) {
-      return { ...e, payload: { ...e.payload, drawnCard: null } };
-    }
-    return e;
-  });
-}
+// Las proyecciones seguras (buildSafePlayers/buildSafeGameState/
+// buildSafeEvents) viven en shared/safe-projections.js: las usan state/poll
+// (acá) y también start/join (api/rooms/*), para que NINGUNA respuesta traiga
+// manos ajenas ni el mazo restante.
 
 function getPath(req) {
   const url = req.url || "";

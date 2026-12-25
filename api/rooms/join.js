@@ -14,6 +14,7 @@ const { parseRequestBody } = require("../../shared/parse-body");
 const { withErrorHandling } = require("../../shared/with-error-handling");
 const { resolveUsername, generateDefaultUsername } = require("../../shared/username");
 const { respondRoomNotFound, respondStorageUnavailable } = require("../../shared/respond-room-not-found");
+const { buildSafePlayers } = require("../../shared/safe-projections");
 const MAX_PLAYERS = 4;
 
 function generatePlayerId() {
@@ -94,17 +95,12 @@ module.exports = withErrorHandling(async (req, res) => {
     // que si el refresco falla la reentrada sigue siendo veraz: el jugador SÍ
     // está en la sala y su estado se sirve igual. No se aplica fail-loud acá.
     await setRoom(roomId, roomWithActivity);
-    // Seguridad: la reentrada puede ocurrir con la sala EN JUEGO, así que nunca
-    // se devuelven las manos ajenas. Cada jugador ve su mano vía /api/game/state.
-    const safePlayers = room.players.map((p) => ({
-      playerId: p.playerId,
-      username: p.username,
-      isCreator: p.isCreator,
-      hand: [],
-      handSize: (p.hand || []).length,
-      hasUnoDeclared: p.hasUnoDeclared,
-      reaction: p.reaction,
-    }));
+    // Seguridad: la reentrada puede ocurrir con la sala EN JUEGO, así que con
+    // la MISMA proyección segura que state/poll (shared/safe-projections):
+    // players sin manos (solo handSize) y `myHand` con la mano PROPIA del
+    // reentrante (legítimo: es su información; en waiting está vacía, en
+    // playing es su mano real y deja al join-resume como punto de reentrada
+    // completo, igual que state).
     res.status(200).json({
       ok: true,
       roomId,
@@ -112,7 +108,8 @@ module.exports = withErrorHandling(async (req, res) => {
       username: existingPlayer.username,
       isCreator: existingPlayer.isCreator,
       status: room.status,
-      players: safePlayers,
+      players: buildSafePlayers(room.players),
+      myHand: existingPlayer.hand || [],
       resumed: true,
       message: "Ya formabas parte de la sala",
     });
@@ -207,12 +204,19 @@ module.exports = withErrorHandling(async (req, res) => {
     return;
   }
 
+  // Proyección segura (mismo criterio que state/poll/start): players con
+  // handSize, nunca las manos. En una sala "waiting" las manos están vacías
+  // (se reparten al iniciar), pero se saneara igual por defense in depth:
+  // si algún día se permite entrar con la sala en otro estado, la fuga ya
+  // está cerrada. `myHand` del que recién llega (vacío en waiting).
+  // (Defense in depth: hoy solo se puede entrar en "waiting", sin manos.)
   res.status(200).json({
     ok: true,
     roomId,
     playerId,
     username: cleanUsername,
-    players: updatedRoom.players,
+    players: buildSafePlayers(updatedRoom.players),
+    myHand: newPlayer.hand || [],
     status: updatedRoom.status,
     resumed: false,
     message: "Unido a la sala",

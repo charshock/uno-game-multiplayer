@@ -273,7 +273,14 @@ async function main() {
     await startHandler(reqPost({ roomId, playerId: creatorId }), resStart);
     assert(resStart.lastStatus() === 200, `start debería dar 200, obtuve ${resStart.lastStatus()}`);
     assert(resStart.lastJson().status === "playing", "status debería ser playing");
-    console.log("start: 200 OK");
+    // Respuesta de start saneada (antes traía las manos crudas de todos).
+    const startBody = resStart.lastJson();
+    assert(!("deck" in startBody.gameState) && !("players" in startBody.gameState), "start con Redis real: gameState saneado (sin deck ni players)");
+    assert(Array.isArray(startBody.myHand) && startBody.myHand.length === 7, "start con Redis real: myHand propio con 7 cartas");
+    for (const p of startBody.players) {
+      assert(!("hand" in p) && typeof p.handSize === "number", `start con Redis real: players saneados (${p.username})`);
+    }
+    console.log("start: 200 OK (respuesta saneada)");
 
     const resState2 = makeRes();
     await gameHandler(reqGet(`/api/game/state?roomId=${roomId}&playerId=${creatorId}`, { roomId, playerId: creatorId }), resState2);

@@ -316,11 +316,15 @@ async function main() {
     assert(resRejoin.lastStatus() === 200, `reentrada en playing debe dar 200, obtuve ${resRejoin.lastStatus()} (${JSON.stringify(resRejoin.lastJson())})`);
     const data = resRejoin.lastJson();
     assert(data.resumed === true && data.status === "playing", "reentrada debe ser resumed con status playing");
-    // Seguridad: la reentrada en sala playing NO debe filtrar manos ajenas
+    // Seguridad: la reentrada en sala playing NO debe filtrar manos ajenas.
+    // Misma proyección segura que state/poll (shared/safe-projections): ni el
+    // campo hand (ni siquiera vacío), solo handSize; y myHand con la mano
+    // PROPIA del reentrante (legítimo: es su información).
     for (const p of data.players) {
-      assert(Array.isArray(p.hand) && p.hand.length === 0, `la mano de ${p.username} no debe venir en la respuesta`);
+      assert(!("hand" in p), `la mano de ${p.username} no debe venir en la respuesta`);
       assert(typeof p.handSize === "number", "debe incluir handSize");
     }
+    assert(Array.isArray(data.myHand) && data.myHand.length === 7, `resume debe incluir myHand propio con 7 cartas, obtuve ${data.myHand && data.myHand.length}`);
 
     // Join NUEVO con la sala playing -> 400
     const resNew = makeRes();
@@ -511,6 +515,82 @@ async function main() {
     // es real y lleva notFound:true explícito (nunca 503 retryable).
     assert(r3.lastJson().notFound === true, "404 real debe incluir notFound:true");
     assert(r3.lastJson().retryable === undefined, "404 real no debe ser retryable");
+  });
+
+  console.log("=== Test 12: start/join sin fugas (proyección segura compartida) ===");
+  await runTest("start: 200 con gameState/players sanos + myHand propio (sin manos ajenas ni deck)", async () => {
+    const resCreate = makeRes();
+    await createHandler(makeReqObj({ username: "Ana" }), resCreate);
+    const { roomId, playerId: creatorId } = resCreate.lastJson();
+    const resJoin = makeRes();
+    await joinHandler(makeReqObj({ roomId, username: "Beto" }), resJoin);
+
+    // join nuevo: players sanos (sin campo hand) + myHand propio (vacío en waiting).
+    assert(resJoin.lastStatus() === 200, `join debe dar 200, obtuve ${resJoin.lastStatus()}`);
+    const joinData = resJoin.lastJson();
+    for (const p of joinData.players) {
+      assert(!("hand" in p), `join: players no debe traer el campo hand (${p.username})`);
+      assert(typeof p.handSize === "number", "join: players debe traer handSize");
+    }
+    assert(Array.isArray(joinData.myHand) && joinData.myHand.length === 0, "join: myHand del recién llegado debe ser [] en waiting");
+
+    const resStart = makeRes();
+    await startHandler(makeReqObj({ roomId, playerId: creatorId }), resStart);
+    assert(resStart.lastStatus() === 200, `start debe dar 200, obtuve ${resStart.lastStatus()}`);
+    const body = resStart.lastJson();
+
+    // gameState seguro: sin manos de todos ni mazo restante.
+    assert(body.gameState && body.gameState.topCard, "gameState con topCard");
+    assert(!("players" in body.gameState), "gameState NO debe traer 'players' (manos de todos)");
+    assert(!("deck" in body.gameState), "gameState NO debe traer 'deck' (mazo restante)");
+    assert(typeof body.gameState.deckSize === "number", "gameState debe traer deckSize público");
+
+    // players seguros: handSize 7 para ambos, sin hand.
+    assert(Array.isArray(body.players) && body.players.length === 2, "start debe traer 2 jugadores");
+    for (const p of body.players) {
+      assert(!("hand" in p), `start: players NO debe traer hand (${p.username})`);
+      assert(p.handSize === 7, `handSize debe ser 7 (${p.username}), obtuve ${p.handSize}`);
+    }
+
+    // myHand: la mano PROPIA del creador (7 cartas, legítimo).
+    assert(Array.isArray(body.myHand) && body.myHand.length === 7, `myHand del creador con 7 cartas, obtuve ${body.myHand && body.myHand.length}`);
+
+    // Fuga real: ningún id de carta de Beto en la respuesta de start (ids
+    // entre comillas: "c1" es substring de "c10"). Las de Ana SÍ están en
+    // myHand (es su información).
+    const raw = JSON.stringify(body);
+    const roomRaw = await gs.getRoom(roomId);
+    const betoHand = roomRaw.players.find((p) => p.username === "Beto").hand;
+    const anaHand = roomRaw.players.find((p) => p.playerId === creatorId).hand;
+    assert(betoHand.length === 7 && anaHand.length === 7, "ambas manos con 7 cartas al iniciar");
+    for (const c of betoHand) {
+      assert(!raw.includes(`"${c.id}"`), `fuga: la carta ${c.id} de Beto aparece en la respuesta de start`);
+    }
+    for (const c of anaHand) {
+      assert(raw.includes(`"${c.id}"`), `la carta ${c.id} de Ana debe aparecer en myHand (es suya)`);
+    }
+  });
+
+  await runTest("start de reinicio (sala muerta): respuesta también saneada", async () => {
+    const resCreate = makeRes();
+    await createHandler(makeReqObj({ username: "Zeta" }), resCreate);
+    const { roomId, playerId: creatorId } = resCreate.lastJson();
+    await startHandler(makeReqObj({ roomId, playerId: creatorId }), makeRes());
+    // Envejecer la sala a "sala muerta" y reiniciar como creador.
+    const room = await gs.getRoom(roomId);
+    room.lastActivityAt = Date.now() - (gs.STALE_PLAYING_MS + 60_000);
+    room.createdAt = room.lastActivityAt;
+    await gs.setRoom(roomId, room);
+    const resRestart = makeRes();
+    await startHandler(makeReqObj({ roomId, playerId: creatorId }), resRestart);
+    assert(resRestart.lastStatus() === 200, `reinicio debe dar 200, obtuve ${resRestart.lastStatus()}`);
+    const body = resRestart.lastJson();
+    assert(body.restarted === true, "debe marcarse restarted");
+    assert(!("players" in (body.gameState || {})) && !("deck" in (body.gameState || {})), "reinicio también debe traer gameState saneado");
+    for (const p of body.players) {
+      assert(!("hand" in p), "reinicio: players sin hand");
+    }
+    assert(Array.isArray(body.myHand) && body.myHand.length === 7, "reinicio: myHand propio con 7 cartas");
   });
 
   console.log("\n=== Resumen ===");
