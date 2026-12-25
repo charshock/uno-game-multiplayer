@@ -146,7 +146,7 @@ export default function Lobby() {
 
         <div className="flex flex-col gap-0.5">
           <span className="text-xs font-semibold tracking-widest uppercase text-[#D1D5DB]">Modo de juego</span>
-          <span className="text-xs font-medium text-white uppercase">Rápido</span>
+          <span className="text-xs font-medium text-white uppercase">rápido</span>
         </div>
 
         <div className="flex flex-col gap-0.5 mt-2">
@@ -186,7 +186,7 @@ export default function Lobby() {
 
       <div className="mt-6 flex flex-col items-center gap-1">
         <span className="text-xs font-semibold tracking-widest uppercase text-[#6B7280]">Sala</span>
-        <span className="text-xs font-mono text-[#3B82F6] uppercase">{roomCode || '—'}</span>
+        <span className="text-sm font-mono font-bold text-[#3B82F6] uppercase tracking-wider bg-[#16191E] border border-[#3B82F6]/30 rounded px-2 py-1">{roomCode || '—'}</span>
       </div>
 
       <div className="mt-6 flex items-center gap-2">

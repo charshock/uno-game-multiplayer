@@ -6,6 +6,7 @@ export default function JoinRoom() {
   const [name] = useSearchParams()
   const navigate = useNavigate()
   const [code, setCode] = useState('')
+  const [playerName, setPlayerName] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
 
@@ -19,9 +20,9 @@ export default function JoinRoom() {
     setError('')
     try {
       const pid = `p-${Math.random().toString(36).slice(2, 9)}`
-      const res = await apiJoinRoom(code.toUpperCase(), pid, name.get('name') || 'Jugador')
+      const res = await apiJoinRoom(code.toUpperCase(), pid, playerName || 'Jugador')
       if (res.ok) {
-        navigate(`/lobby?room=${code.toUpperCase()}&name=${encodeURIComponent(name.get('name') || 'Jugador')}`)
+        navigate(`/lobby?room=${code.toUpperCase()}&name=${encodeURIComponent(playerName || 'Jugador')}`)
       } else {
         setError(res.error || 'No se pudo unirse')
       }
@@ -58,6 +59,13 @@ export default function JoinRoom() {
         )}
 
         <form onSubmit={join} className="flex flex-col gap-0.5">
+          <label className="text-xs font-semibold tracking-widest uppercase text-[#D1D5DB]">Tu nombre (opcional)</label>
+          <input
+            className="w-full h-12 bg-[#090B0E] border border-[rgba(255,255,255,0.08)] rounded-12 px-4 text-white placeholder-[#6B7280] outline-none focus:border-[#3B82F6]"
+            value={playerName}
+            onChange={(e) => setPlayerName(e.target.value)}
+            placeholder="Jugador"
+          />
           <label className="text-xs font-semibold tracking-widest uppercase text-[#D1D5DB]">Código de sala</label>
           <input
             className="w-full h-12 bg-[#090B0E] border border-[rgba(255,255,255,0.08)] rounded-12 px-4 text-white font-mono font-bold uppercase placeholder-[#6B7280] outline-none focus:border-[#3B82F6]"

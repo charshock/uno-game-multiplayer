@@ -33,7 +33,9 @@ async function request(path, body) {
   }
 
   const err = await res.json().catch(() => ({}));
-  throw new Error(err.error || `Error ${res.status}`);
+  const error = new Error(err.error || `Error ${res.status}`);
+  error.status = res.status;
+  throw error;
 }
 
 async function requestGet(path) {
@@ -53,7 +55,9 @@ async function requestGet(path) {
   }
 
   const err = await res.json().catch(() => ({}));
-  throw new Error(err.error || `Error ${res.status}`);
+  const error = new Error(err.error || `Error ${res.status}`);
+  error.status = res.status;
+  throw error;
 }
 
 /* Salas — el servidor genera roomId y playerId; el cliente solo envía username */

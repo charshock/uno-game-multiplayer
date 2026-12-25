@@ -95,6 +95,13 @@ export function useUnoGame(initialPlayers: Player[], myPlayerId?: string) {
         }
       }
     } catch (err: any) {
+      // 404 significa que la sala aún no está sincronizada en el servidor
+      // (modo CPU sin sala previa o creación reciente). No es error catastrófico:
+      // la UI local ya tiene status 'waiting', así que solo silencia y deja que
+      // el polling siga intentando. Cualquier otro status sí se reporta.
+      if (err.status === 404) {
+        return
+      }
       setError(err.message || 'Error al consultar el estado de la partida')
     }
   }, [room.roomId])
@@ -122,6 +129,11 @@ export function useUnoGame(initialPlayers: Player[], myPlayerId?: string) {
       setRoom((prev) => ({ ...prev, status: 'playing', gameState: data.gameState, players: data.players || prev.players }))
       await fetchState()
     } catch (err: any) {
+      // 404 al iniciar: la sala puede no estar aún sincronizada en el servidor.
+      // No mostramos error catastrófico; el polling de fetchState seguirá intentando.
+      if (err.status === 404) {
+        return
+      }
       setError(err.message || 'Error al iniciar la partida')
     }
   }, [room, fetchState])
