@@ -1,46 +1,122 @@
 import React from 'react'
-import type { CardColor, CardValue, Player } from '../../shared/types'
-import { UnoCard } from './UnoCard'
-import { colorToTailwind, valueLabel } from '../utils/cardUtils'
+import type { CardColor, CardValue, GameDirection, Player } from '../../shared/types'
+import { UnoCard, UnoCardColor } from './UnoCard'
+import { colorToTailwind, cardSymbol } from '../utils/cardUtils'
 
-interface TopCardProps {
-  card: { color: CardColor; value: CardValue; id: string; ownerId: string | null }
-  highlight?: boolean
+const COLOR_NAMES: Record<CardColor, string> = {
+  red: 'Rojo', yellow: 'Amarillo', green: 'Verde', blue: 'Azul', wild: 'Cualquier color',
 }
 
-export const TopCard: React.FC<TopCardProps> = ({ card, highlight = false }) => {
-  const rotation = highlight ? 3 : -4
-  const colorCls = colorToTailwind(card.color)
-  const isWild = card.color === 'wild'
-  const textColor = card.color === 'yellow' ? '#0A0D12' : '#FFFFFF'
+/* ------------------------------------------------------------------ */
+/* Jugador remoto compacto (móvil): avatar, nombre corto, badge cartas */
+/* ------------------------------------------------------------------ */
+
+interface RemotePlayerCardProps {
+  player: Player
+  isMyTurn: boolean
+}
+
+export const RemotePlayerCard: React.FC<RemotePlayerCardProps> = ({
+  player,
+  isMyTurn,
+}) => {
+  const handCount = player.handSize ?? 0
+  const isUno = handCount === 1 && !player.hasUnoDeclared
+  const initial = (player.username.charAt(0) || 'U').toUpperCase()
+  const shortName = player.username.length > 8
+    ? `${player.username.slice(0, 8)}…`
+    : player.username
 
   return (
     <div className="flex flex-col items-center gap-1">
-      <button
-        className={`uno-card ${colorCls} ${isWild ? 'border-[#0B0D10]' : ''} relative w-[88px] h-[132px] shadow-lg transition-transform duration-150 ${
-          highlight ? 'ring-2 ring-[#3B82F6] ring-offset-2' : ''
-        }`}
-        style={{ transform: `rotate(${rotation}deg)` }}
-        disabled
-        aria-label={`Carta de descarte ${card.value} de ${card.color}`}
-      >
-        <div className="absolute top-4 left-5 text-[0.625rem] font-black italic uppercase ${isWild ? 'text-[#0B0D10]' : textColor === '#FFFFFF' ? 'text-white' : 'text-[#0A0D12]'}">
-          {card.value}
-        </div>
-        <div className={`text-xl font-black italic uppercase ${textColor === '#FFFFFF' ? 'text-white' : 'text-[#0A0D12]'}`}>
-          {card.value}
-        </div>
-        <div
-          className="absolute bottom-4 right-5 text-[0.625rem] font-black italic uppercase"
-          style={{ transform: 'rotate(180deg)' }}
-        >
-          {card.value}
-        </div>
-      </button>
-      <span className="text-[0.6875rem] font-semibold tracking-widest uppercase text-[#6B7280]">DISCARD</span>
+      <div className="relative w-10 h-10 rounded-full bg-[#16191E] border border-[rgba(255,255,255,0.08)] flex items-center justify-center">
+        <span className="text-[0.7rem] font-black italic uppercase">{initial}</span>
+        {isMyTurn && (
+          <div className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-[#3B82F6] border-2 border-[#0A0D12]" />
+        )}
+        {isUno && (
+          <div className="absolute top-0 right-0 w-2.5 h-2.5 rounded-full bg-[#D94848] border-2 border-[#0A0D12] animate-pulse" />
+        )}
+      </div>
+      <span className="text-[0.55rem] font-semibold italic uppercase text-[#9CA3AF] truncate w-10 leading-tight" title={player.username}>
+        {shortName}
+      </span>
+      <span className="text-[0.6rem] font-black text-[#3B82F6]">{handCount}</span>
     </div>
   )
 }
+
+/* ------------------------------------------------------------------ */
+/* Cabecera de mesa: código de sala, salir y jugadores remotos        */
+/* ------------------------------------------------------------------ */
+
+interface GameTableHeaderProps {
+  roomCode: string
+  onExit: () => void
+  remotePlayers: Player[]
+  currentPlayerId: string | null
+  myPlayerId: string | null
+}
+
+export const GameTableHeader: React.FC<GameTableHeaderProps> = ({
+  roomCode,
+  onExit,
+  remotePlayers,
+  currentPlayerId,
+  myPlayerId,
+}) => {
+  return (
+    <div className="relative w-full px-3 py-2 border-b border-[rgba(255,255,255,0.08)] bg-[#0A0D12]/80 backdrop-blur z-10">
+      <div className="flex items-center justify-between gap-2">
+        <button
+          onClick={onExit}
+          className="px-2.5 py-1 rounded-full bg-[#16191E] border border-[rgba(255,255,255,0.08)] text-[0.6rem] font-black italic uppercase text-[#D1D5DB] flex items-center gap-1 hover:bg-[#3B82F6]/20 transition-colors"
+        >
+          <span>↺</span> Salir
+        </button>
+        <span className="text-[0.6rem] font-semibold tracking-widest uppercase text-[#6B7280]">
+          Sala {roomCode}
+        </span>
+        <div className="flex gap-1 overflow-x-auto pb-0.5">
+          {remotePlayers.map((p) => (
+            <RemotePlayerCard
+              key={p.playerId}
+              player={p}
+              isMyTurn={p.playerId === currentPlayerId}
+            />
+          ))}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/* ------------------------------------------------------------------ */
+/* Indicador de sentido del turno (flecha circular)                   */
+/* ------------------------------------------------------------------ */
+
+interface DirectionIndicatorProps {
+  direction: GameDirection
+}
+
+export const DirectionIndicator: React.FC<DirectionIndicatorProps> = ({ direction }) => {
+  return (
+    <div className="flex flex-col items-center gap-1">
+      <span className="text-[0.55rem] font-semibold tracking-widest uppercase text-[#6B7280]">
+        Sentido
+      </span>
+      <div className="w-6 h-6 rounded-full bg-[#16191E] border border-[rgba(255,255,255,0.08)] flex items-center justify-center">
+        <span className="text-[0.7rem] font-black">
+          {direction === 'clockwise' ? '↻' : '↺'}
+        </span>
+      </div>
+    </div>
+  )
+}
+
+/* ------------------------------------------------------------------ */
+/* Mazo para robar: limpio, minimalista, marca de agua discreta       */
+/* ------------------------------------------------------------------ */
 
 interface DrawPileProps {
   count: number
@@ -50,89 +126,35 @@ interface DrawPileProps {
 
 export const DrawPile: React.FC<DrawPileProps> = ({ count, onClick, highlight = false }) => {
   return (
-    <div className="flex flex-col items-center gap-1">
+    <div className="flex flex-col items-center gap-1.5">
       <button
-        className={`w-[88px] h-[132px] rounded-10 bg-[#16191E] border border-[rgba(255,255,255,0.08)] shadow-lg cursor-pointer transition-transform duration-150 relative overflow-hidden ${
-          highlight ? 'ring-2 ring-[#3B82F6] ring-offset-2' : ''
+        className={`w-[72px] h-[96px] rounded-8 bg-[#16191E] border border-[rgba(255,255,255,0.08)] shadow-lg cursor-pointer transition-transform duration-150 relative overflow-hidden ${
+          highlight ? 'ring-2 ring-[#3B82F6] ring-offset-1' : ''
         }`}
         disabled={!onClick}
         onClick={onClick}
         aria-label={`Mazo con ${count} cartas`}
       >
-        <div
-          className="absolute inset-0 flex items-center justify-center"
-        >
-          <div
-            className="w-full h-full bg-[radial-gradient(circle_at_center,_var(--tw-gradient-stops))] from-[rgba(255,255,255,0.03)] via-transparent to-transparent mask-[radial-gradient]"
-          />
+        <div className="absolute inset-0 flex items-center justify-center">
+          <div className="w-7 h-7 rounded-full bg-white/5" />
         </div>
-        <div className="absolute bottom-2 left-2 text-[0.625rem] font-black italic uppercase text-white/10">U</div>
-        <div className="absolute top-2 right-2 text-[0.625rem] font-black italic uppercase text-white/10">N</div>
-        <div className="absolute bottom-2 right-2 text-[0.625rem] font-black italic uppercase text-white/10 rotate-180">O</div>
-      </button>
-      <span className="text-[0.6875rem] font-semibold tracking-widest uppercase text-[#6B7280]">{count} CARDS</span>
-    </div>
-  )
-}
-
-interface OpponentBadgeProps {
-  player: Player
-  isMyTurn: boolean
-}
-
-export const OpponentBadge: React.FC<OpponentBadgeProps> = ({ player, isMyTurn }) => {
-  return (
-    <div className="relative flex flex-col items-center">
-      <div className="w-24 h-24 rounded-[16px] bg-white shadow-[0_0_24px_rgba(255,255,255,0.18)] flex flex-col items-center justify-center p-2 relative">
-        <div
-          className={`absolute top-[-3px] right-[-3px] w-2.5 h-2.5 rounded-full ${
-            isMyTurn ? 'bg-[#3B82F6] border-2 border-[#0A0D12]' : 'bg-[#D1D5DB] border-2 border-[#0A0D12]'
-          }`}
-        />
-        <span className="text-3xl">{player.username.charAt(0).toUpperCase()}</span>
-        <div className="mt-1 flex items-baseline gap-0.5">
-          <span className="text-xs font-black text-[#111827] uppercase">{player.username}</span>
-          <span className="text-xs font-black text-[#3B82F6]">0</span>
-          <span className="text-xs font-medium text-[#6B7280] uppercase">CARDS</span>
+        <div className="absolute bottom-1 right-1 text-[0.5rem] font-black italic text-white/15">
+          U
         </div>
-      </div>
-    </div>
-  )
-}
-
-interface GameTableHeaderProps {
-  roomCode: string
-  onExit: () => void
-  opponent: Player | null
-  isMyTurn: boolean
-}
-
-export const GameTableHeader: React.FC<GameTableHeaderProps> = ({
-  roomCode,
-  onExit,
-  opponent,
-  isMyTurn,
-}) => {
-  return (
-    <div className="relative w-full px-4 py-3 border-b border-[rgba(255,255,255,0.08)] bg-[#0A0D12]/80 backdrop-blur z-10">
-      <button
-        onClick={onExit}
-        className="absolute top-3 right-3 px-3 py-1.5 rounded-full bg-[#16191E] border border-[rgba(255,255,255,0.08)] text-xs font-black italic uppercase text-[#D1D5DB] flex items-center gap-1.5 hover:bg-[#3B82F6]/20 transition-colors"
-      >
-        <span className="text-xs">↺</span> Salir
       </button>
-      <div className="flex flex-col items-center gap-1 pt-1">
-        <span className="text-[0.6875rem] font-semibold tracking-widest uppercase text-[#6B7280]">Sala {roomCode}</span>
-        {opponent && (
-          <OpponentBadge player={opponent} isMyTurn={isMyTurn} />
-        )}
-      </div>
+      <span className="text-[0.6rem] font-semibold tracking-widest uppercase text-[#6B7280]">
+        {count} CARTAS
+      </span>
     </div>
   )
 }
+
+/* ------------------------------------------------------------------ */
+/* Fila de estado: círculo de color activo y botón ¡UNO!              */
+/* ------------------------------------------------------------------ */
 
 interface StatusRowProps {
-  activeColor: string | null
+  activeColor: CardColor | null
   onDeclareUno: () => void
   hasUnoButton: boolean
   unoDisabled: boolean
@@ -145,14 +167,14 @@ export const StatusRow: React.FC<StatusRowProps> = ({
   unoDisabled,
 }) => {
   const colorCls = activeColor ? colorToTailwind(activeColor as any) : 'bg-[#16191E]'
-  const textColor = activeColor === 'yellow' ? '#0A0D12' : '#FFFFFF'
+  const colorName = activeColor ? COLOR_NAMES[activeColor] : 'Esperando'
 
   return (
-    <div className="flex justify-between items-center mb-3 px-4">
-      <div className="flex items-center gap-1.5">
-        <div className="w-3 h-3 rounded-full ${colorCls}"></div>
-        <span className="text-xs font-black italic uppercase text-[#D1D5DB]">
-          {activeColor ? activeColor.toUpperCase() : 'ESPERANDO'}
+    <div className="flex items-center justify-between gap-3 px-3 mb-2">
+      <div className="flex items-center gap-2">
+        <div className="w-6 h-6 rounded-full border border-white/20 shadow-lg {colorCls}"></div>
+        <span className="text-[0.6rem] font-black italic uppercase text-[#D1D5DB]">
+          {colorName}
         </span>
       </div>
       <button
@@ -172,6 +194,10 @@ export const StatusRow: React.FC<StatusRowProps> = ({
   )
 }
 
+/* ------------------------------------------------------------------ */
+/* Bandeja de mano: proporción 2/3, sin aplastarse, scroll horizontal */
+/* ------------------------------------------------------------------ */
+
 interface HandTrayProps {
   cards: { id: string; color: CardColor; value: CardValue }[]
   isMyTurn: boolean
@@ -188,19 +214,17 @@ export const HandTray: React.FC<HandTrayProps> = ({
   onSelectCard,
 }) => {
   return (
-    <div className="bg-[#121519] border border-[rgba(255,255,255,0.08)] rounded-[20px] p-4 max-h-[34dvh] overflow-y-auto pb-4">
-      <div className="flex flex-wrap justify-center gap-1">
+    <div className="bg-[#121519] border border-[rgba(255,255,255,0.08)] rounded-[20px] p-3 max-h-[34dvh] overflow-y-auto pb-4">
+      <div className="flex gap-1 overflow-x-auto pb-2 max-w-full scrollbar-hide">
         {cards.map((card, index) => {
           const rotation = index % 3 === 0 ? -4 : index % 3 === 1 ? 3 : 0
           const isSelected = selectedCardId === card.id
-          const colorCls = colorToTailwind(card.color)
           const isWild = card.color === 'wild'
-          const textColor = card.color === 'yellow' ? '#0A0D12' : '#FFFFFF'
-
+          const colorCls = colorToTailwind(card.color as CardColor)
           return (
             <UnoCard
               key={card.id}
-              color={card.color as any}
+              color={card.color as UnoCardColor}
               value={card.value}
               disabled={!isMyTurn}
               onClick={() => {
@@ -209,6 +233,7 @@ export const HandTray: React.FC<HandTrayProps> = ({
               }}
               rotationDeg={rotation}
               size="md"
+              className="w-[52px] sm:w-[64px] shrink-0"
             />
           )
         })}
@@ -220,10 +245,15 @@ export const HandTray: React.FC<HandTrayProps> = ({
   )
 }
 
+/* ------------------------------------------------------------------ */
+/* Mesa principal                                                     */
+/* ------------------------------------------------------------------ */
+
 interface GameTableProps {
   roomCode: string
-  opponent: Player | null
+  remotePlayers: Player[]
   currentPlayerId: string | null
+  direction: GameDirection
   topCard: { color: CardColor; value: CardValue; id: string; ownerId: string | null } | null
   deckCount: number
   onExit: () => void
@@ -233,7 +263,7 @@ interface GameTableProps {
   myPlayerId: string | null
   selectedCardId: string | null
   onSelectCard: (cardId: string) => void
-  activeColor: string | null
+  activeColor: CardColor | null
   isMyTurn: boolean
   hasUnoButton: boolean
   unoDisabled: boolean
@@ -243,8 +273,9 @@ interface GameTableProps {
 
 export const GameTable: React.FC<GameTableProps> = ({
   roomCode,
-  opponent,
+  remotePlayers,
   currentPlayerId,
+  direction,
   topCard,
   deckCount,
   onExit,
@@ -261,28 +292,52 @@ export const GameTable: React.FC<GameTableProps> = ({
   handCards,
   drawPenalty,
 }) => {
-  const me = myPlayerId ? (opponent ? null : { playerId: myPlayerId }) : null
+  const meTurn = isMyTurn && currentPlayerId === myPlayerId
+
+  const colorCls = activeColor ? colorToTailwind(activeColor as any) : 'bg-[#16191E]'
+  const textColor = activeColor === 'yellow' ? '#0A0D12' : '#FFFFFF'
+  const topSymbol = topCard ? cardSymbol(topCard.value) : '—'
 
   return (
     <div className="min-h-[100dvh] bg-[#0A0D12] grid grid-rows-[auto_1fr_auto] overflow-hidden">
-      {/* Fila 1: Header y oponente */}
+      {/* Fila 1: Cabecera y jugadores remotos */}
       <GameTableHeader
         roomCode={roomCode}
         onExit={onExit}
-        opponent={opponent}
-        isMyTurn={isMyTurn}
+        remotePlayers={remotePlayers}
+        currentPlayerId={currentPlayerId}
+        myPlayerId={myPlayerId}
       />
 
       {/* Fila 2: Mesa central */}
-      <div className="flex flex-col items-center justify-center gap-6 px-4 py-4 flex-1 overflow-hidden">
-        <div className="flex items-center justify-center gap-4">
-          <DrawPile count={deckCount} onClick={onDrawCard} highlight={isMyTurn} />
-          {topCard && <TopCard card={topCard} highlight={true} />}
+      <div className="flex flex-col items-center justify-center gap-5 px-3 py-3 flex-1 overflow-hidden">
+        <div className="flex items-center justify-center gap-5">
+          <DrawPile count={deckCount} onClick={onDrawCard} highlight={meTurn && drawPenalty === 0} />
+          <DirectionIndicator direction={direction} />
+          {topCard && (
+            <div className="flex flex-col items-center gap-1">
+              <UnoCard
+                color={topCard.color as UnoCardColor}
+                value={topCard.value}
+                size="md"
+                disabled
+                rotationDeg={3}
+                className="ring-2 ring-[#3B82F6] ring-offset-1 shadow-lg"
+              />
+              <div className={`w-4 h-4 rounded-full border border-white/20 shadow-lg ${colorCls}`}></div>
+              <span className={`text-[0.55rem] font-black italic uppercase ${textColor === '#FFFFFF' ? 'text-white' : 'text-[#0A0D12]'}`}>
+                {topSymbol}
+              </span>
+              <span className="text-[0.55rem] font-semibold tracking-widest uppercase text-[#6B7280]">
+                DESCARTE
+              </span>
+            </div>
+          )}
         </div>
       </div>
 
       {/* Fila 3: Zona del jugador */}
-      <div className="px-4 py-2 pb-6 env:[padding-bottom:env(safe-area-inset-bottom)]">
+      <div className="px-3 py-2 pb-6 env:[padding-bottom:env(safe-area-inset-bottom)]">
         <StatusRow
           activeColor={activeColor}
           onDeclareUno={onDeclareUno}
@@ -299,6 +354,11 @@ export const GameTable: React.FC<GameTableProps> = ({
         {drawPenalty > 0 && (
           <p className="mt-3 text-xs font-black italic uppercase text-[#D94848] text-center">
             Robá {drawPenalty} carta{drawPenalty !== 1 ? 's' : ''}
+          </p>
+        )}
+        {!isMyTurn && drawPenalty === 0 && (
+          <p className="mt-3 text-xs font-semibold italic uppercase text-[#6B7280] text-center">
+            Esperando turno…
           </p>
         )}
       </div>

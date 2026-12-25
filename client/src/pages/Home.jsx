@@ -5,6 +5,7 @@ import { createRoom, joinRoom, getClientId } from '../api/unoApi'
 export default function Home() {
   const [name, setName] = useState('')
   const [loading, setLoading] = useState(false)
+  const [error, setError] = useState(null)
   const navigate = useNavigate()
 
   return (
@@ -25,6 +26,18 @@ export default function Home() {
         <p className="text-xs font-semibold tracking-widest text-[#6B7280] uppercase">Juego de cartas multijugador</p>
       </div>
 
+      {error && (
+        <div className="w-full max-w-[380px] mb-3 flex items-center gap-2 px-3 py-2 rounded-lg bg-[#D94848]/10 border border-[#D94848]/30 text-[#D94848] text-xs font-semibold uppercase">
+          {error}
+          <button
+            onClick={() => setError(null)}
+            className="ml-auto text-[#D94848] hover:underline"
+          >
+            Cerrar
+          </button>
+        </div>
+      )}
+
       <div className="w-full max-w-[380px] bg-[#121519] border border-[rgba(255,255,255,0.08)] rounded-[24px] p-6 flex flex-col gap-1">
         <div className="flex flex-col gap-0.5">
           <label className="text-xs font-semibold tracking-widest uppercase text-[#D1D5DB]">Tu nombre</label>
@@ -43,12 +56,13 @@ export default function Home() {
               try {
                 const res = await createRoom(name)
                 if (res.ok && res.roomId) {
+                  setError(null)
                   navigate(`/lobby?room=${res.roomId}&name=${encodeURIComponent(name)}&creator=true&playerId=${res.playerId}`)
                 } else {
-                  alert(res.error || 'No se pudo crear la sala')
+                  setError(res.error || 'No se pudo crear la sala')
                 }
               } catch {
-                alert('No se pudo crear la sala')
+                setError('No se pudo crear la sala')
               } finally {
                 setLoading(false)
               }
@@ -71,6 +85,7 @@ export default function Home() {
               try {
                 const res = await createRoom(name)
                 if (res.ok && res.roomId) {
+                  setError(null)
                   // Unirse como segundo jugador (CPU) a la sala recién creada
                   const cpuRes = await joinRoom(res.roomId, 'CPU', getClientId())
                   const cpuPlayers = Array.isArray(cpuRes.players) ? cpuRes.players : []
@@ -78,10 +93,10 @@ export default function Home() {
                   const cpuPlayerId = cpuPlayer?.playerId || `cpu-${Math.random().toString(36).slice(2, 9)}`
                   navigate(`/juego?room=${res.roomId}&mode=cpu&playerId=${res.playerId}&cpuPlayerId=${encodeURIComponent(cpuPlayerId)}&host=true&name=${encodeURIComponent(name)}&cpuName=CPU`)
                 } else {
-                  alert(res.error || 'No se pudo crear la sala')
+                  setError(res.error || 'No se pudo crear la sala')
                 }
               } catch {
-                alert('No se pudo crear la sala')
+                setError('No se pudo crear la sala')
               } finally {
                 setLoading(false)
               }

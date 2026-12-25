@@ -4,7 +4,7 @@ import { useUnoGame } from '../hooks/useUnoGame'
 import { GameTable } from '../components/GameTable'
 import { LaughReaction } from '../components/LaughReaction'
 import { generateDeck, shuffle, isPlayable, cardEffect } from '../shared/rules'
-import type { Card, Player, ReactionType } from '../shared/types'
+import type { Card, CardColor, Player, ReactionType } from '../shared/types'
 
 export default function Game() {
   const [searchParams] = useSearchParams()
@@ -197,8 +197,8 @@ export default function Game() {
     declareUno(myPlayerId)
   }, [declareUno, myPlayerId])
 
-  const opponent = safePlayers.find((p) => p.playerId !== myPlayerId)
-  const activeColor = gameState?.topCard.color === 'wild' ? (gameState.topCard.color as string) : gameState?.topCard.color ?? null
+  const remotePlayers = safePlayers.filter((p) => p.playerId !== myPlayerId)
+  const activeColor = gameState?.topCard.color === 'wild' ? (gameState.topCard.color as CardColor) : gameState?.topCard.color ?? null
 
   // Sala no encontrada en el servidor: pantalla de salida clara.
   if (roomNotFound) {
@@ -262,8 +262,9 @@ export default function Game() {
       {room && room.status === 'playing' && (
         <GameTable
           roomCode={room.roomId}
-          opponent={opponent ?? null}
+          remotePlayers={remotePlayers}
           currentPlayerId={gameState?.currentPlayerId ?? null}
+          direction={gameState?.direction ?? 'clockwise'}
           topCard={gameState?.topCard ?? { id: 'top-1', color: 'red', value: '0', ownerId: null }}
           deckCount={gameState?.deckSize ?? 0}
           onExit={() => navigate('/')}

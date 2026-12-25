@@ -8,6 +8,7 @@ export default function CreateRoom() {
   const [roomCode, setRoomCode] = useState('')
   const [playerId, setPlayerId] = useState<string | null>(null)
   const [created, setCreated] = useState(false)
+  const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
 
   const create = async () => {
@@ -15,14 +16,15 @@ export default function CreateRoom() {
     try {
       const res = await createRoom(name.get('name') || 'Jugador')
       if (res.ok && res.roomId) {
+        setError(null)
         setRoomCode(res.roomId)
         setPlayerId(res.playerId)
         setCreated(true)
       } else {
-        alert(res.error || 'No se pudo crear la sala')
+        setError(res.error || 'No se pudo crear la sala')
       }
     } catch {
-      alert('No se pudo crear la sala')
+      setError('No se pudo crear la sala')
     } finally {
       setLoading(false)
     }
@@ -45,6 +47,18 @@ export default function CreateRoom() {
         </div>
         <p className="text-xs font-semibold tracking-widest text-[#6B7280] uppercase">Crear una sala nueva</p>
       </div>
+
+      {error && (
+        <div className="w-full max-w-[380px] mb-3 flex items-center gap-2 px-3 py-2 rounded-lg bg-[#D94848]/10 border border-[#D94848]/30 text-[#D94848] text-xs font-semibold uppercase">
+          {error}
+          <button
+            onClick={() => setError(null)}
+            className="ml-auto text-[#D94848] hover:underline"
+          >
+            Cerrar
+          </button>
+        </div>
+      )}
 
       <div className="w-full max-w-[380px] bg-[#121519] border border-[rgba(255,255,255,0.08)] rounded-[24px] p-6 flex flex-col gap-1">
         {!created ? (
