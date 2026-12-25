@@ -242,11 +242,131 @@ async function main() {
     Date.now = realDateNow;
   }
 
+  console.log("\n=== 7. Contrato 503 retryable vs 404 notFound (fallo transitorio) ===");
+  {
+    const realDateNow = Date.now;
+    // +60s: el estado del módulo (redisLastFailureAt) persiste entre secciones;
+    // arrancar en el futuro garantiza que cualquier fallo previo quede en el
+    // pasado y la aritmética del backoff sea autoconsistente.
+    let fakeNow = realDateNow() + 60_000;
+    Date.now = () => fakeNow;
+    try {
+      // Sala nueva (exitosa, queda en el store del mock)
+      const resCreate = makeRes();
+      await createHandler(reqPost({ username: "Ana" }, "/api/rooms/create"), resCreate);
+      const { roomId, playerId } = resCreate.lastJson();
+
+      // Fallo transitorio ÚNICO en el próximo get: state debe responder
+      // 503 retryable (el 404 mentiría: la sala SÍ existe en Redis).
+      mockInstance.failNext = 1;
+      const resState1 = makeRes();
+      await gameHandler(
+        reqGet(`/api/game/state?roomId=${roomId}&playerId=${playerId}`, { roomId, playerId }),
+        resState1
+      );
+      assert(resState1.lastStatus() === 503, `state degradado debe dar 503, obtuve ${resState1.lastStatus()}`);
+      const body1 = resState1.lastJson();
+      assert(body1.ok === false && body1.retryable === true, `503 debe ser retryable, obtuve ${JSON.stringify(body1)}`);
+      assert(body1.notFound === undefined, "503 no debe marcar notFound");
+      assert(mockInstance.store.has(`room:${roomId}`), "la sala sigue existiendo en Redis (el 404 mentería)");
+
+      // Recuperación: pasado el backoff de 2s del PRIMER fallo, state vuelve a 200
+      // sin necesidad de 15s (ventana de ceguera reducida).
+      fakeNow += 2100;
+      const resState2 = makeRes();
+      await gameHandler(
+        reqGet(`/api/game/state?roomId=${roomId}&playerId=${playerId}`, { roomId, playerId }),
+        resState2
+      );
+      assert(resState2.lastStatus() === 200, `tras recovery state debe dar 200, obtuve ${resState2.lastStatus()}`);
+      assert(resState2.lastJson().ok === true, "state recovered ok");
+      console.log("fallo transitorio único: 503 retryable -> 200 a los ~2s (antes: 404 ciego 15s)");
+
+      // 404 real SOLO con Redis sano: sala inexistente -> notFound:true explícito
+      const resState3 = makeRes();
+      await gameHandler(
+        reqGet(`/api/game/state?roomId=NOPE99&playerId=p-x`, { roomId: "NOPE99", playerId: "p-x" }),
+        resState3
+      );
+      assert(resState3.lastStatus() === 404, `sala inexistente con Redis sano debe dar 404, obtuve ${resState3.lastStatus()}`);
+      const body3 = resState3.lastJson();
+      assert(body3.notFound === true, "404 real debe incluir notFound:true explícito");
+      assert(body3.retryable === undefined, "404 real no debe ser retryable");
+      console.log("404 notFound:true solo con Redis sano (cliente distingue sin ambigüedad)");
+
+      // join/start degradados -> 503 retryable; tras recovery funcionan
+      const resCreate2 = makeRes();
+      await createHandler(reqPost({ username: "Creo2" }, "/api/rooms/create"), resCreate2);
+      const { roomId: roomId2, playerId: creator2 } = resCreate2.lastJson();
+
+      mockInstance.failNext = 1;
+      const resJoin = makeRes();
+      await joinHandler(reqPost({ roomId: roomId2, username: "Beto" }, "/api/rooms/join"), resJoin);
+      assert(resJoin.lastStatus() === 503 && resJoin.lastJson().retryable === true, `join degradado debe dar 503 retryable, obtuve ${resJoin.lastStatus()}`);
+
+      // start durante el cooldown (sin consumir otro fallo): también 503
+      const resStart = makeRes();
+      await startHandler(reqPost({ roomId: roomId2, playerId: creator2 }, "/api/rooms/start"), resStart);
+      assert(resStart.lastStatus() === 503 && resStart.lastJson().retryable === true, `start degradado debe dar 503 retryable, obtuve ${resStart.lastStatus()}`);
+
+      fakeNow += 2100;
+      const resJoin2 = makeRes();
+      await joinHandler(reqPost({ roomId: roomId2, username: "Beto" }, "/api/rooms/join"), resJoin2);
+      assert(resJoin2.lastStatus() === 200, `join tras recovery debe dar 200, obtuve ${resJoin2.lastStatus()}`);
+      const resStart2 = makeRes();
+      await startHandler(reqPost({ roomId: roomId2, playerId: creator2 }, "/api/rooms/start"), resStart2);
+      assert(resStart2.lastStatus() === 200, `start tras recovery debe dar 200, obtuve ${resStart2.lastStatus()}`);
+      console.log("join/start: 503 retryable degradados -> 200 tras recovery");
+    } finally {
+      Date.now = realDateNow;
+    }
+  }
+
+  console.log("\n=== 8. Backoff adaptativo: 2s el primer fallo, duplica con consecutivos ===");
+  {
+    const realDateNow = Date.now;
+    // +120s (más que la sección 7): mismo motivo, aritmética autoconsistente.
+    let fakeNow = realDateNow() + 120_000;
+    Date.now = () => fakeNow;
+    try {
+      // Fallo #1 -> backoff 2s
+      mockInstance.failNext = 1;
+      await gs.setRoom("BACKOFF1", { roomId: "BACKOFF1" });
+      assert(gs.isStorageDegraded() === true, "tras fallo #1 debe estar degradado");
+
+      // Pasan 2.1s -> disponible de nuevo (fallo único NO ciega 15s)
+      fakeNow += 2100;
+      assert(gs.isStorageDegraded() === false, "tras 2s del primer fallo, Redis debe reintentarse");
+
+      // Fallo #2 consecutivo -> backoff duplica a 4s
+      mockInstance.failNext = 1;
+      await gs.setRoom("BACKOFF2", { roomId: "BACKOFF2" });
+      assert(gs.isStorageDegraded() === true, "tras fallo #2 consecutivo debe estar degradado");
+      fakeNow += 2100;
+      assert(gs.isStorageDegraded() === true, `a los 2.1s del fallo #2 el backoff (4s) sigue activo`);
+      fakeNow += 2000;
+      assert(gs.isStorageDegraded() === false, "pasados 4.1s del fallo #2, Redis debe reintentarse");
+
+      // Éxito -> contador reiniciado; lastError conserva el diagnóstico
+      await gs.setRoom("BACKOFF3", { roomId: "BACKOFF3" });
+      const status = await gs.getStorageStatus();
+      assert(status.reachable === true, "Redis alcanzable tras éxitos");
+      assert(status.consecutiveFailures === 0, `contador de fallos consecutivos reiniciado, obtuve ${status.consecutiveFailures}`);
+      assert(status.lastError && status.lastError.consecutiveFailures === 2, `lastError conserva el diagnóstico (2 fallos seguidos), obtuve ${JSON.stringify(status.lastError)}`);
+      assert(mockInstance.store.has("room:BACKOFF3"), "BACKOFF3 quedó en Redis");
+      console.log("backoff adaptativo: 2s -> 4s (consecutivo) -> reset con éxito; lastError conservado");
+    } finally {
+      Date.now = realDateNow;
+    }
+  }
+
   console.log("\n=== CONCLUSIÓN ===");
   console.log("El flujo completo pasa con el mock ESTRICTO (auto-deserialización real).");
   console.log("La causa del 404 de producción era JSON.parse doble sobre el valor");
   console.log("ya deserializado por @upstash/redis. Corregido con parse tolerante");
   console.log("y cooldown en vez de latch permanente.");
+  console.log("Además: fallo transitorio -> 503 retryable (no 404 que miente) y");
+  console.log("backoff de 2s para el primer fallo (ventana de ceguera reducida).");
 }
 
 main().catch((e) => {

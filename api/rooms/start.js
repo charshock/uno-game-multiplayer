@@ -8,6 +8,7 @@ const { getRoom, setRoom, isRoomStale, STALE_PLAYING_MS } = require("../../share
 const { generateDeck, shuffle, drawInitialTopCard, createInitialGameState } = require("../../shared/rules");
 const { parseRequestBody } = require("../../shared/parse-body");
 const { withErrorHandling } = require("../../shared/with-error-handling");
+const { respondRoomNotFound } = require("../../shared/respond-room-not-found");
 
 module.exports = withErrorHandling(async (req, res) => {
   if (req.method === "OPTIONS") {
@@ -42,7 +43,9 @@ module.exports = withErrorHandling(async (req, res) => {
 
   const room = await getRoom(roomId);
   if (!room) {
-    res.status(404).json({ ok: false, error: "Sala no encontrada" });
+    // 503 retryable si el almacenamiento está degradado; 404 notFound solo
+    // con Redis sano (el admin de una sala viva no debe recibir un 404).
+    respondRoomNotFound(res);
     return;
   }
 

@@ -507,6 +507,10 @@ async function main() {
     const r3 = makeRes();
     await gameHandler(makeReqObj(null, "GET", `/api/game/poll?roomId=ZZZZZZ&playerId=p-x&lastEventId=0`, { roomId: "ZZZZZZ", playerId: "p-x", lastEventId: "0" }), r3);
     assert(r3.lastStatus() === 404, `sala inexistente debe dar 404, obtuve ${r3.lastStatus()}`);
+    // En modo memoria pura (sin Redis configurado) NO hay degradación: el 404
+    // es real y lleva notFound:true explícito (nunca 503 retryable).
+    assert(r3.lastJson().notFound === true, "404 real debe incluir notFound:true");
+    assert(r3.lastJson().retryable === undefined, "404 real no debe ser retryable");
   });
 
   console.log("\n=== Resumen ===");

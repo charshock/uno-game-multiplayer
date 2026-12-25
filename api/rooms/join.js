@@ -13,6 +13,7 @@ const { getRoom, setRoom, isRoomStale } = require("../../shared/game-state");
 const { parseRequestBody } = require("../../shared/parse-body");
 const { withErrorHandling } = require("../../shared/with-error-handling");
 const { resolveUsername, generateDefaultUsername } = require("../../shared/username");
+const { respondRoomNotFound } = require("../../shared/respond-room-not-found");
 const MAX_PLAYERS = 4;
 
 function generatePlayerId() {
@@ -70,7 +71,10 @@ module.exports = withErrorHandling(async (req, res) => {
 
   const room = await getRoom(roomId);
   if (!room) {
-    res.status(404).json({ ok: false, error: "Sala no encontrada" });
+    // 503 retryable si el almacenamiento está degradado; 404 notFound solo
+    // con Redis sano. Join idempotente no puede reentrar en una sala que
+    // este contenedor no puede ver: mejor retry que abandono.
+    respondRoomNotFound(res);
     return;
   }
 

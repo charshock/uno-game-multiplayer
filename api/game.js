@@ -3,6 +3,7 @@
 const { getRoom, setRoom, getStorageStatus, isRoomStale } = require("../shared/game-state");
 const { parseRequestBody } = require("../shared/parse-body");
 const { withErrorHandling } = require("../shared/with-error-handling");
+const { respondRoomNotFound } = require("../shared/respond-room-not-found");
 const {
   validatePlayCard, applyCardPlay,
   validateDrawCard, applyDrawCard,
@@ -126,7 +127,9 @@ module.exports = withErrorHandling(async (req, res) => {
     }
     const room = await getRoom(roomId);
     if (!room) {
-      res.status(404).json({ ok: false, error: "Sala no encontrada" });
+      // 503 retryable si el almacenamiento está degradado; 404 notFound solo
+      // con Redis sano (el 404 no debe mentir: "no lo sé" != "no existe").
+      respondRoomNotFound(res);
       return;
     }
     const player = room.players.find((p) => p.playerId === playerId);
@@ -178,7 +181,7 @@ module.exports = withErrorHandling(async (req, res) => {
     }
     const room = await getRoom(qRoomId);
     if (!room) {
-      res.status(404).json({ ok: false, error: "Sala no encontrada" });
+      respondRoomNotFound(res);
       return;
     }
     const qPlayer = room.players.find((p) => p.playerId === qPlayerId);
@@ -217,7 +220,7 @@ module.exports = withErrorHandling(async (req, res) => {
       const currentRoom = await getRoom(qRoomId);
       if (!currentRoom) {
         clearInterval(checkInterval);
-        return res.status(404).json({ ok: false, error: "Sala no encontrada" });
+        return respondRoomNotFound(res);
       }
       const latestEvents = buildSafeEvents((currentRoom.events || []).filter((e) => e.id > fromEventId));
       if (latestEvents.length > 0) {
@@ -255,7 +258,7 @@ module.exports = withErrorHandling(async (req, res) => {
 
   const room = await getRoom(roomId);
   if (!room) {
-    res.status(404).json({ ok: false, error: "Sala no encontrada" });
+    respondRoomNotFound(res);
     return;
   }
   const player = room.players.find((p) => p.playerId === playerId);

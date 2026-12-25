@@ -6,10 +6,15 @@
 // Diseño de resiliencia:
 //   - `redis` se declara fuera del bloque try para que sea accesible en los métodos.
 //   - Cada operación Redis va envuelta en try/catch. Ante un error se activa un
-//     COOLDOWN temporal (no permanente): durante REDIS_COOLDOWN_MS las operaciones
-//     usan memoria y luego se reintenta Redis automáticamente. Un fallo transitorio
-//     ya no envenena al contenedor para siempre (los contenedores de Vercel se
-//     reutilizan entre invocaciones y el estado del módulo persiste).
+//     cooldown ADAPTATIVO: tras el primer fallo se reintenta a los 2s (un fallo
+//     transitorio no ciega al contenedor por mucho tiempo); fallos consecutivos
+//     escalan el backoff (2s, 4s, 8s...) hasta un máximo de 15s; cualquier éxito
+//     reinicia el contador. Los contenedores de Vercel se reutilizan entre
+//     invocaciones y el estado del módulo persiste, por eso el cooldown es
+//     temporal y nunca permanente.
+//   - Durante el cooldown las operaciones usan memoria por-contenedor. Como un
+//     null ahí no prueba que la sala no exista, los handlers consultan
+//     isStorageDegraded() y responden 503 retryable en vez de un 404 que miente.
 //   - El último error de Redis se registra (sin el token) y se expone vía
 //     getStorageStatus() para diagnosticar fallos reales desde /api/game/health.
 //   - Ningún método lanza: siempre devuelven un valor o fallback, para que el
@@ -33,11 +38,21 @@ let redis = null;
 const rooms = new Map();
 let useRedis = false;
 
-// Cooldown tras un fallo de Redis: durante este tiempo se usa memoria y luego
-// se reintenta Redis (el fallo puede ser transitorio: red, rate limit, etc.).
-const REDIS_COOLDOWN_MS = 15_000;
-let redisDownUntil = 0; // timestamp hasta el cual Redis se considera caído
-let lastRedisError = null; // { operation, name, message, at } del último fallo real
+// Cooldown adaptativo tras fallos de Redis:
+//   - Primer fallo: reintento a los REDIS_RETRY_BASE_MS (2s). Un fallo único
+//     y transitorio (red, cold start de Upstash, rate limit momentáneo) no
+//     debe cegar al contenedor durante segundos largos.
+//   - Fallos consecutivos: backoff exponencial (2s, 4s, 8s...) tope
+//     REDIS_MAX_COOLDOWN_MS (15s). El cooldown largo es solo para fallos
+//     sostenidos (DB caída, creds revocadas) y evita martillar Redis.
+//   - Cualquier operación exitosa reinicia el contador a cero.
+const REDIS_RETRY_BASE_MS = 2_000;
+const REDIS_MAX_COOLDOWN_MS = 15_000;
+// Compatibilidad: export viejo de 15s fijos; ahora es el tope del backoff.
+const REDIS_COOLDOWN_MS = REDIS_MAX_COOLDOWN_MS;
+let redisLastFailureAt = 0; // timestamp del último fallo (0 = nunca falló)
+let redisConsecutiveFailures = 0; // fallos seguidos sin un éxito intermedio
+let lastRedisError = null; // { operation, name, message, at, consecutiveFailures }
 
 try {
   const { Redis } = require("@upstash/redis");
@@ -53,27 +68,56 @@ try {
   useRedis = false;
 }
 
-// Redis solo se usa si está disponible Y no está en cooldown tras un fallo.
-function redisAvailable() {
-  return useRedis && redis !== null && Date.now() >= redisDownUntil;
+// Cuánto tiempo esperar antes de reintentar Redis según los fallos consecutivos.
+function currentCooldownMs() {
+  if (redisConsecutiveFailures <= 0) return 0;
+  const delay = REDIS_RETRY_BASE_MS * Math.pow(2, redisConsecutiveFailures - 1);
+  return Math.min(delay, REDIS_MAX_COOLDOWN_MS);
 }
 
-// Registra el error real de Redis (sin el token) y activa el cooldown.
-// Se loguea con nombre de operación y mensaje completo para diagnóstico
-// desde los logs de Vercel y desde /api/game/health.
+// Redis solo se usa si está disponible Y ya pasó la ventana de reintento
+// tras el último fallo (backoff adaptativo).
+function redisAvailable() {
+  if (!useRedis || redis === null) return false;
+  return Date.now() - redisLastFailureAt >= currentCooldownMs();
+}
+
+// El almacenamiento está DEGRADADO cuando Redis está configurado pero en
+// backoff tras un fallo: las operaciones caen a memoria por-contenedor y un
+// "sala no encontrada" NO es confiable (la sala puede existir en Redis o en la
+// memoria de otro contenedor). Los handlers usan esto para responder 503
+// retryable en vez de un 404 que miente.
+// El modo memoria pura (Redis sin configurar, p.ej. dev/tests) NO cuenta como
+// degradado: ahí la memoria es el único almacenamiento y no hay backoff.
+function isStorageDegraded() {
+  if (!useRedis || redis === null) return false;
+  return Date.now() - redisLastFailureAt < currentCooldownMs();
+}
+
+// Registra el error real de Redis (sin el token) y activa el backoff.
+// Se loguea con nombre de operación, mensaje completo, contador de fallos
+// consecutivos y espera hasta el próximo reintento (diagnóstico desde logs
+// de Vercel y /api/game/health).
 function markRedisFailure(operation, e) {
-  redisDownUntil = Date.now() + REDIS_COOLDOWN_MS;
+  redisLastFailureAt = Date.now();
+  redisConsecutiveFailures++;
   const message = sanitizeError((e && e.message) || String(e));
   lastRedisError = {
     operation,
     name: (e && e.name) || "Error",
     message,
     at: new Date().toISOString(),
+    consecutiveFailures: redisConsecutiveFailures,
   };
   console.error(
     `[game-state] Redis ${operation} falló (${lastRedisError.name}): ${message}. ` +
-      `Fallback a memoria durante ${REDIS_COOLDOWN_MS / 1000}s.`
+      `Fallo n°${redisConsecutiveFailures} consecutivo(s); reintento en ${currentCooldownMs() / 1000}s.`
   );
+}
+
+// Un éxito prueba que Redis respondió: reinicia el backoff.
+function markRedisSuccess() {
+  redisConsecutiveFailures = 0;
 }
 
 // Elimina el token de Upstash de cualquier mensaje de error, por seguridad.
@@ -133,8 +177,13 @@ async function getStorageStatus() {
     configured: useRedis && redis !== null, // hay env vars y cliente creado
     reachable: null, // resultado de la operación de prueba
     usingFallback: false, // el fallback a memoria está activo ahora
-    inCooldown: Date.now() < redisDownUntil, // Redis en pausa tras un fallo
-    cooldownRemainingMs: Math.max(0, redisDownUntil - Date.now()),
+    // Estado capturado ANTES del probe (el probe exitoso reinicia el backoff):
+    inCooldown: isStorageDegraded(), // Redis en pausa tras un fallo
+    cooldownRemainingMs: Math.max(
+      0,
+      redisLastFailureAt + currentCooldownMs() - Date.now()
+    ),
+    consecutiveFailures: redisConsecutiveFailures,
     lastError: lastRedisError, // último fallo REAL de Redis (sin token)
     error: null,
   };
@@ -155,6 +204,7 @@ async function getStorageStatus() {
     await redis.set(probeKey, probeValue, { ex: 60 });
     const readBack = await redis.get(probeKey);
     await redis.del(probeKey);
+    markRedisSuccess(); // Redis respondió: backoff reiniciado
     status.reachable = true;
     status.usingFallback = !redisAvailable();
     if (status.inCooldown) {
@@ -183,7 +233,10 @@ module.exports = {
   useRedis,
   uuidv4,
   getStorageStatus,
+  isStorageDegraded,
   REDIS_COOLDOWN_MS,
+  REDIS_RETRY_BASE_MS,
+  REDIS_MAX_COOLDOWN_MS,
   STALE_PLAYING_MS,
   isRoomStale,
 
@@ -191,6 +244,7 @@ module.exports = {
     if (redisAvailable()) {
       try {
         const data = await redis.get(`room:${roomId}`);
+        markRedisSuccess();
         return parseRoomValue(data);
       } catch (e) {
         markRedisFailure("getRoom", e);
@@ -206,6 +260,7 @@ module.exports = {
         await redis.set(`room:${roomId}`, JSON.stringify(room), {
           ex: Math.ceil(ttlMs / 1000),
         });
+        markRedisSuccess();
         return;
       } catch (e) {
         markRedisFailure("setRoom", e);
@@ -218,6 +273,7 @@ module.exports = {
     if (redisAvailable()) {
       try {
         await redis.del(`room:${roomId}`);
+        markRedisSuccess();
         return;
       } catch (e) {
         markRedisFailure("deleteRoom", e);
