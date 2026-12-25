@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useState, useRef, useEffect } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { joinRoom as apiJoinRoom } from '../api/unoApi'
 
@@ -9,6 +9,17 @@ export default function JoinRoom() {
   const [playerName, setPlayerName] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
+  const abortRef = useRef<AbortController | null>(null)
+
+  // Cancelar request pendiente al desmontar para evitar doble error.
+  useEffect(() => {
+    return () => {
+      if (abortRef.current) {
+        abortRef.current.abort()
+        abortRef.current = null
+      }
+    }
+  }, [])
 
   const join = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -16,19 +27,25 @@ export default function JoinRoom() {
       setError('Ingresá un código de sala')
       return
     }
+    if (loading) return // prevenir doble envío
     setLoading(true)
     setError('')
+    const ac = new AbortController()
+    abortRef.current = ac
     try {
       const pid = `p-${Math.random().toString(36).slice(2, 9)}`
       const res = await apiJoinRoom(code.toUpperCase(), pid, playerName || 'Jugador')
+      if (ac.signal.aborted) return
       if (res.ok) {
         navigate(`/lobby?room=${code.toUpperCase()}&name=${encodeURIComponent(playerName || 'Jugador')}`)
       } else {
         setError(res.error || 'No se pudo unirse')
       }
     } catch (err: any) {
+      if (ac.signal.aborted) return
       setError(err.message || 'No se pudo unirse a la sala')
     } finally {
+      if (abortRef.current === ac) abortRef.current = null
       setLoading(false)
     }
   }

@@ -45,6 +45,7 @@ export default function Game() {
     isMyTurn,
     hasUnoButton,
     fetchState,
+    roomNotFound,
   } = useUnoGame([initialPlayer])
 
   // Guardia defensiva: room puede venir sin players o players no ser un array (modo CPU sin sala previa)
@@ -126,6 +127,40 @@ export default function Game() {
 
   const opponent = safePlayers.find((p) => p.playerId !== myPlayerId)
   const activeColor = gameState?.topCard.color === 'wild' ? (gameState.topCard.color as string) : gameState?.topCard.color ?? null
+
+  // Sala no encontrada en el servidor: pantalla de salida clara.
+  if (roomNotFound) {
+    return (
+      <div className="min-h-[100dvh] flex flex-col items-center justify-center p-1.5 bg-[#0A0D12]">
+        <div className="w-full max-w-[380px] bg-[#121519] border border-[rgba(255,255,255,0.08)] rounded-[24px] p-6 flex flex-col gap-4 text-center">
+          <h2 className="text-xl font-black italic uppercase text-white mb-2">Sala no disponible</h2>
+          <p className="text-xs font-semibold tracking-widest text-[#6B7280] mb-4">
+            Esta sala ya no existe. Creá una nueva o uníte a otra.
+          </p>
+          <div className="flex flex-col gap-2">
+            <button
+              onClick={() => navigate(`/crear-sala?name=${encodeURIComponent(name)}`)}
+              className="btn-primary w-full h-12 text-white"
+            >
+              Crear sala nueva
+            </button>
+            <button
+              onClick={() => navigate(`/unirse?name=${encodeURIComponent(name)}`)}
+              className="btn-secondary w-full h-12 text-[#D1D5DB]"
+            >
+              Unirse a otra sala
+            </button>
+            <button
+              onClick={() => navigate('/')}
+              className="btn-secondary w-full h-12 text-[#D1D5DB]"
+            >
+              Volver al inicio
+            </button>
+          </div>
+        </div>
+      </div>
+    )
+  }
 
   const playersWithHands = safePlayers.map((p) => ({
     ...p,

@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useEffect } from 'react'
+import React, { useState, useCallback, useEffect, useRef } from 'react'
 import { useNavigate, useSearchParams, Link } from 'react-router-dom'
 import { joinRoom, getGameState } from '../api/unoApi'
 
@@ -16,13 +16,47 @@ export default function Lobby() {
   ])
   const [started, setStarted] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [roomNotFound, setRoomNotFound] = useState(false)
+  const notFoundCountRef = useRef(0)
+  const abortRef = useRef<AbortController | null>(null)
+  const [startLoading, setStartLoading] = useState(false)
 
   const canStart = isCreator && players.length >= 1
+
+  // Muestra username si es válido; si el servidor devolvió el playerId (p-...),
+  // se genera un nombre de pantalla amigable.
+  const displayName = (username: string, playerId: string) => {
+    if (username && !username.startsWith('p-')) return username
+    const suffix = playerId.split('-').pop() || playerId.slice(-4)
+    return `Jugador-${suffix}`
+  }
+
+  const cancelPending = () => {
+    if (abortRef.current) {
+      abortRef.current.abort()
+      abortRef.current = null
+    }
+  }
 
   const fetchPlayers = useCallback(async () => {
     if (!roomCode || !playerId) return
     try {
       const data = await getGameState(roomCode, playerId)
+      notFoundCountRef.current = 0
+
+      if (data.status === 'playing') {
+        // El juego ya empezó: navegar si el jugador está en la partida,
+        // si no, mostrar salida clara (estado atascado).
+        const serverPlayers = Array.isArray(data.players) ? data.players : []
+        const imInGame = serverPlayers.some((p: any) => p.playerId === playerId)
+        if (imInGame) {
+          navigate(`/juego?room=${roomCode}&name=${encodeURIComponent(name)}&playerId=${playerId}`)
+        } else {
+          setError('El juego ya está en curso. Volvé al menú o uníte de nuevo.')
+        }
+        return
+      }
+
       if (data.ok && Array.isArray(data.players)) {
         setPlayers(
           data.players.map((p: any) => ({
@@ -38,21 +72,40 @@ export default function Lobby() {
         setError('La respuesta del servidor no es válida')
       }
     } catch (err: any) {
-      // 404 = la sala aún no está sincronizada en el servidor (recién creada
-      // o modo CPU). No es error catastrófico: se mantiene el estado local y
-      // el polling de fetchPlayers seguirá intentando.
-      if (err.status === 404) return
+      if (err.status === 404) {
+        notFoundCountRef.current += 1
+        if (notFoundCountRef.current >= 3) {
+          setRoomNotFound(true)
+          setError('Esta sala ya no existe. Creá una nueva o uníte a otra.')
+        }
+        return
+      }
       setError(err.message || 'Error al consultar los jugadores')
     }
-  }, [roomCode, playerId])
+  }, [roomCode, playerId, navigate, name])
 
   useEffect(() => {
     if (!roomCode) return
+
+    cancelPending()
 
     const init = async () => {
       if (playerIdFromUrl) {
         try {
           const data = await getGameState(roomCode, playerIdFromUrl)
+          notFoundCountRef.current = 0
+
+          if (data.status === 'playing') {
+            const serverPlayers = Array.isArray(data.players) ? data.players : []
+            const imInGame = serverPlayers.some((p: any) => p.playerId === playerIdFromUrl)
+            if (imInGame) {
+              navigate(`/juego?room=${roomCode}&name=${encodeURIComponent(name)}&playerId=${playerIdFromUrl}`)
+            } else {
+              setError('El juego ya está en curso. Volvé al menú o uníte de nuevo.')
+            }
+            return
+          }
+
           if (data.ok && Array.isArray(data.players)) {
             setPlayerId(playerIdFromUrl)
             setPlayers(
@@ -67,9 +120,29 @@ export default function Lobby() {
             )
           }
         } catch (err: any) {
-          // 404 = la sala aún no está sincronizada en el servidor. No mostrar
-          // 'Sala no encontrada'; el polling seguirá intentando.
-          if (err.status === 404) return
+          if (err.status === 404) {
+            // Sala no sincronizada aún: intentar unirse de nuevo. Si también da 404,
+            // la sala realmente no existe.
+            try {
+              const pid = `p-${Math.random().toString(36).slice(2, 9)}`
+              const res = await joinRoom(roomCode, pid, name)
+              if (res.ok) {
+                setPlayerId(pid)
+                setPlayers(res.players || [])
+              } else {
+                setRoomNotFound(true)
+                setError('Esta sala ya no existe. Creá una nueva o uníte a otra.')
+              }
+            } catch (joinErr: any) {
+              if (joinErr.status === 404) {
+                setRoomNotFound(true)
+                setError('Esta sala ya no existe. Creá una nueva o uníte a otra.')
+              } else {
+                setError(joinErr.message || 'No se pudo unirse a la sala')
+              }
+            }
+            return
+          }
           setError(err.message || 'Error al consultar el estado inicial')
         }
         return
@@ -78,27 +151,39 @@ export default function Lobby() {
       const pid = `p-${Math.random().toString(36).slice(2, 9)}`
       setPlayerId(pid)
 
+      const ac = new AbortController()
+      abortRef.current = ac
+
       try {
         const res = await joinRoom(roomCode, pid, name)
+        if (ac.signal.aborted) return
         if (res.ok) {
           setPlayers(res.players || [])
         } else {
           setError(res.error || 'No se pudo unirse a la sala')
         }
       } catch (err: any) {
+        if (ac.signal.aborted) return
         setError(err.message || 'No se pudo unirse a la sala')
+      } finally {
+        if (abortRef.current === ac) abortRef.current = null
       }
     }
 
     init()
 
     const interval = setInterval(fetchPlayers, 3000)
-    return () => clearInterval(interval)
-  }, [roomCode, name, playerIdFromUrl, playerId, fetchPlayers])
+    return () => {
+      cancelPending()
+      clearInterval(interval)
+    }
+  }, [roomCode, name, playerIdFromUrl, playerId, fetchPlayers, cancelPending])
 
   const handleStartGame = async () => {
-    if (!isCreator || !playerId) return
+    if (!isCreator || !playerId || startLoading) return
 
+    setStartLoading(true)
+    setError(null)
     try {
       const res = await fetch(
         `${process.env.NODE_ENV === "development" ? "http://localhost:3000" : ""}/api/rooms/start`,
@@ -110,14 +195,53 @@ export default function Lobby() {
       )
       const data = await res.json()
       if (!data.ok) {
-        setError(data.error || 'No se pudo iniciar la partida')
+        if (res.status === 404) {
+          setRoomNotFound(true)
+          setError('Esta sala ya no existe. Creá una nueva o uníte a otra.')
+        } else {
+          setError(data.error || 'No se pudo iniciar la partida')
+        }
         return
       }
       setStarted(true)
       navigate(`/juego?room=${roomCode}&host=true&name=${name}&playerId=${playerId}`)
     } catch (err: any) {
       setError(err.message || 'No se pudo iniciar la partida')
+    } finally {
+      setStartLoading(false)
     }
+  }
+
+  // Sala inexistente: pantalla de salida clara en lugar de quedarse esperando.
+  if (roomNotFound) {
+    return (
+      <div className="min-h-[100dvh] flex flex-col items-center justify-center p-1.5 bg-[#0A0D12]">
+        <div className="w-full max-w-[380px] bg-[#121519] border border-[rgba(255,255,255,0.08)] rounded-[24px] p-6 flex flex-col gap-4 text-center">
+          <h2 className="text-xl font-black italic uppercase text-white mb-2">Sala no disponible</h2>
+          <p className="text-xs font-semibold tracking-widest text-[#6B7280] mb-4">{error || 'Esta sala ya no existe. Creá una nueva o uníte a otra.'}</p>
+          <div className="flex flex-col gap-2">
+            <button
+              onClick={() => navigate(`/crear-sala?name=${encodeURIComponent(name)}`)}
+              className="btn-primary w-full h-12 text-white"
+            >
+              Crear sala nueva
+            </button>
+            <button
+              onClick={() => navigate(`/unirse?name=${encodeURIComponent(name)}`)}
+              className="btn-secondary w-full h-12 text-[#D1D5DB]"
+            >
+              Unirse a otra sala
+            </button>
+            <button
+              onClick={() => navigate('/')}
+              className="btn-secondary w-full h-12 text-[#D1D5DB]"
+            >
+              Volver al inicio
+            </button>
+          </div>
+        </div>
+      </div>
+    )
   }
 
   return (
@@ -165,10 +289,10 @@ export default function Lobby() {
               }
               await handleStartGame()
             }}
-            disabled={!canStart || started || !playerId}
+            disabled={!canStart || started || !playerId || startLoading}
             className="btn-primary disabled:opacity-40 disabled:cursor-not-allowed text-white"
           >
-            {started ? 'Partida iniciada' : canStart ? 'Iniciar juego' : 'Esperando jugador'}
+            {startLoading ? 'Iniciando...' : started ? 'Partida iniciada' : canStart ? 'Iniciar juego' : 'Esperando jugador'}
           </button>
           <button
             onClick={() => navigate(`/unirse?name=${encodeURIComponent(name)}`)}
@@ -203,7 +327,7 @@ export default function Lobby() {
             key={p.playerId}
             className={`px-3 py-1.5 rounded-full text-xs font-semibold uppercase ${p.isCreator ? 'bg-[#3B82F6]/20 text-[#3B82F6] border border-[#3B82F6]/40' : 'bg-[#16191E] border border-[rgba(255,255,255,0.08)] text-[#D1D5DB]'}`}
           >
-            {p.username}
+            {displayName(p.username, p.playerId)}
           </span>
         ))}
       </div>

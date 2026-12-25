@@ -43,13 +43,16 @@ export function useUnoGame(initialPlayers: Player[], myPlayerId?: string) {
 
   const [error, setError] = useState<string | null>(null)
   const [reaction, setReaction] = useState<{ type: 'laugh' | 'none'; targetId?: string; ts: number }>({ type: 'none' })
+  const [roomNotFound, setRoomNotFound] = useState(false)
 
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const myPlayerIdRef = useRef(myPlayerId || initialPlayers[0]?.playerId || makeId())
+  const notFoundCountRef = useRef(0)
 
   /* ----- polling de estado desde el servidor ----- */
 
   const fetchState = useCallback(async () => {
+    notFoundCountRef.current = 0
     try {
       const data = await getGameState(room.roomId, myPlayerIdRef.current)
       if (!data.ok) return
@@ -98,8 +101,14 @@ export function useUnoGame(initialPlayers: Player[], myPlayerId?: string) {
       // 404 significa que la sala aún no está sincronizada en el servidor
       // (modo CPU sin sala previa o creación reciente). No es error catastrófico:
       // la UI local ya tiene status 'waiting', así que solo silencia y deja que
-      // el polling siga intentando. Cualquier otro status sí se reporta.
+      // el polling siga intentando. Tras 3 intentos seguidos con 404, la sala
+      // realmente no existe: se marca roomNotFound para que el componente
+      // limpie la sesión y redirija.
       if (err.status === 404) {
+        notFoundCountRef.current += 1
+        if (notFoundCountRef.current >= 3) {
+          setRoomNotFound(true)
+        }
         return
       }
       setError(err.message || 'Error al consultar el estado de la partida')
@@ -129,9 +138,10 @@ export function useUnoGame(initialPlayers: Player[], myPlayerId?: string) {
       setRoom((prev) => ({ ...prev, status: 'playing', gameState: data.gameState, players: data.players || prev.players }))
       await fetchState()
     } catch (err: any) {
-      // 404 al iniciar: la sala puede no estar aún sincronizada en el servidor.
-      // No mostramos error catastrófico; el polling de fetchState seguirá intentando.
+      // 404 al iniciar: la sala no existe en el servidor. Marcar para que el
+      // componente limpie la sesión y redirija al crear/unirse de nuevo.
       if (err.status === 404) {
+        setRoomNotFound(true)
         return
       }
       setError(err.message || 'Error al iniciar la partida')
@@ -224,6 +234,7 @@ export function useUnoGame(initialPlayers: Player[], myPlayerId?: string) {
     isMyTurn,
     hasUnoButton,
     fetchState,
+    roomNotFound,
   }
 }
 
