@@ -21,6 +21,11 @@ export default function JoinRoom() {
     }
   }, [])
 
+  const JOIN_MAX_RETRIES = 3
+  const RETRY_BASE_MS = 800
+
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
   const join = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!code) {
@@ -32,14 +37,43 @@ export default function JoinRoom() {
     setError('')
     const ac = new AbortController()
     abortRef.current = ac
+    const pid = `p-${Math.random().toString(36).slice(2, 9)}`
+    let data: any = null
+    let joined = false
+    let attempts = 0
     try {
-      const pid = `p-${Math.random().toString(36).slice(2, 9)}`
-      const res = await apiJoinRoom(code.toUpperCase(), pid, getClientId())
+      for (;;) {
+        attempts += 1
+        try {
+          data = await apiJoinRoom(code.toUpperCase(), pid, getClientId())
+          if (ac.signal.aborted) return
+          if (data.ok) {
+            joined = true
+            break
+          }
+          // {ok:false, retryable:true} sin playerId: reintentar con el mismo clientId (punto 2)
+          if (data.retryable === true && attempts < JOIN_MAX_RETRIES) {
+            await sleep(RETRY_BASE_MS * attempts)
+            continue
+          }
+          setError(data.error || 'No se pudo unirse')
+          return
+        } catch (err: any) {
+          if (ac.signal.aborted) return
+          if (err.status === 503 && err.retryable === true && attempts < JOIN_MAX_RETRIES) {
+            await sleep(RETRY_BASE_MS * attempts)
+            continue
+          }
+          throw err
+        }
+      }
       if (ac.signal.aborted) return
-      if (res.ok) {
-        navigate(`/lobby?room=${code.toUpperCase()}&name=${encodeURIComponent(playerName || 'Jugador')}`)
-      } else {
-        setError(res.error || 'No se pudo unirse')
+      if (joined) {
+        const joinedPlayerId = data.playerId || pid
+        // Punto 1: persistir playerId por sala y pasarlo en la URL del lobby
+        // para que una recarga no deje a B sin identidad.
+        localStorage.setItem(`uno-player-id-${code.toUpperCase()}`, joinedPlayerId)
+        navigate(`/lobby?room=${code.toUpperCase()}&name=${encodeURIComponent(playerName || 'Jugador')}&playerId=${joinedPlayerId}`)
       }
     } catch (err: any) {
       if (ac.signal.aborted) return

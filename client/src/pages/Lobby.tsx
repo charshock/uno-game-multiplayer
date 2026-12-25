@@ -1,6 +1,14 @@
-import React, { useState, useCallback, useEffect, useRef } from 'react'
-import { useNavigate, useSearchParams, Link } from 'react-router-dom'
+import React, { useState, useCallback, useEffect, useRef, useMemo } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { joinRoom, getGameState, getClientId } from '../api/unoApi'
+
+const JOIN_MAX_RETRIES = 3
+const POLL_INTERVAL_MS = 3000
+const RETRY_BASE_MS = 800
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+const playerStorageKey = (roomCode: string) => `uno-player-id-${roomCode}`
 
 export default function Lobby() {
   const [searchParams] = useSearchParams()
@@ -8,23 +16,33 @@ export default function Lobby() {
   const roomCode = searchParams.get('room') || ''
   const name = searchParams.get('name') || 'Jugador'
   const isCreator = searchParams.get('creator') === 'true'
-  const playerIdFromUrl = searchParams.get('playerId')
+  const playerIdFromUrl = searchParams.get('playerId') || null
+  const clientId = getClientId()
 
-  const [playerId, setPlayerId] = useState<string | null>(playerIdFromUrl || null)
+  // playerId persistido: URL (primero) > localStorage > null.
+  // Evita que B pierda su identidad al recargar y termine recibiendo 403.
+  const persistedPlayerId = useMemo(() => {
+    if (!roomCode) return null
+    return localStorage.getItem(playerStorageKey(roomCode)) || null
+  }, [roomCode])
+
+  const [playerId, setPlayerId] = useState<string | null>(
+    playerIdFromUrl || persistedPlayerId || null
+  )
   const [players, setPlayers] = useState([
     { playerId: 'me', username: name, isCreator: isCreator, hand: [], hasUnoDeclared: false, reaction: 'none' },
   ])
   const [started, setStarted] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [roomNotFound, setRoomNotFound] = useState(false)
+  const [enterGame, setEnterGame] = useState(false)
   const notFoundCountRef = useRef(0)
   const abortRef = useRef<AbortController | null>(null)
+  const resumingRef = useRef(false)
   const [startLoading, setStartLoading] = useState(false)
 
   const canStart = isCreator && players.length >= 1
 
-  // Muestra username si es válido; si el servidor devolvió el playerId (p-...),
-  // se genera un nombre de pantalla amigable.
   const displayName = (username: string, playerId: string) => {
     if (username && !username.startsWith('p-')) return username
     const suffix = playerId.split('-').pop() || playerId.slice(-4)
@@ -38,6 +56,35 @@ export default function Lobby() {
     }
   }
 
+  const persistPlayerId = (pid: string) => {
+    localStorage.setItem(playerStorageKey(roomCode), pid)
+  }
+
+  // Unirse / reanudar con idempotencia (clientId). Reintenta hasta 3 veces ante
+  // 503 transitorio antes de mostrar error (punto 2).
+  const joinWithRetry = useCallback(async () => {
+    if (!roomCode) throw new Error('Falta el código de sala')
+    let attempts = 0
+    for (;;) {
+      attempts += 1
+      try {
+        const res = await joinRoom(roomCode, name, clientId)
+        if (res.ok) return res
+        if (res.retryable === true && attempts < JOIN_MAX_RETRIES) {
+          await sleep(RETRY_BASE_MS * attempts)
+          continue
+        }
+        throw new Error(res.error || 'No se pudo unirse a la sala')
+      } catch (err: any) {
+        if (err.status === 503 && err.retryable === true && attempts < JOIN_MAX_RETRIES) {
+          await sleep(RETRY_BASE_MS * attempts)
+          continue
+        }
+        throw err
+      }
+    }
+  }, [roomCode, name, clientId])
+
   const fetchPlayers = useCallback(async () => {
     if (!roomCode || !playerId) return
     try {
@@ -45,18 +92,26 @@ export default function Lobby() {
       notFoundCountRef.current = 0
 
       if (data.status === 'playing') {
-        // El juego ya empezó: navegar si el jugador está en la partida,
-        // si no, mostrar salida clara (estado atascado).
         const serverPlayers = Array.isArray(data.players) ? data.players : []
         const imInGame = serverPlayers.some((p: any) => p.playerId === playerId)
         if (imInGame) {
+          // Punto 4: navegación confirmada con la forma real del state
+          // (players[].playerId + identidad del jugador).
+          console.log('[Lobby] navegando a /juego', {
+            roomCode,
+            playerId,
+            players: serverPlayers.length,
+          })
           navigate(`/juego?room=${roomCode}&name=${encodeURIComponent(name)}&playerId=${playerId}`)
-        } else {
-          setError('El juego ya está en curso. Volvé al menú o uníte de nuevo.')
+          return
         }
+        // Punto 5: plan B si la navegación automática no disparó.
+        setEnterGame(true)
+        setError(null)
         return
       }
 
+      setEnterGame(false)
       if (data.ok && Array.isArray(data.players)) {
         setPlayers(
           data.players.map((p: any) => ({
@@ -86,9 +141,32 @@ export default function Lobby() {
         }
         return
       }
+      // Punto 3: 403 'No eres parte de esta sala' -> reanudar con clientId.
+      if (err.status === 403) {
+        if (resumingRef.current) {
+          setError('No eres parte de esta sala. Uníte de nuevo para continuar.')
+          return
+        }
+        resumingRef.current = true
+        try {
+          const res = await joinWithRetry()
+          if (res.ok) {
+            const resolved = res.playerId || playerId
+            if (resolved !== playerId) setPlayerId(resolved)
+            persistPlayerId(resolved)
+            setPlayers(res.players || [])
+            await fetchPlayers()
+          }
+        } catch (resumeErr: any) {
+          setError(resumeErr.message || 'No se pudo recuperar la sala. Intentá unirte de nuevo.')
+        } finally {
+          resumingRef.current = false
+        }
+        return
+      }
       setError(err.message || 'Error al consultar los jugadores')
     }
-  }, [roomCode, playerId, navigate, name])
+  }, [roomCode, playerId, navigate, name, joinWithRetry])
 
   useEffect(() => {
     if (!roomCode) return
@@ -96,100 +174,34 @@ export default function Lobby() {
     cancelPending()
 
     const init = async () => {
-      if (playerIdFromUrl) {
-        try {
-          const data = await getGameState(roomCode, playerIdFromUrl)
-          notFoundCountRef.current = 0
-
-          if (data.status === 'playing') {
-            const serverPlayers = Array.isArray(data.players) ? data.players : []
-            const imInGame = serverPlayers.some((p: any) => p.playerId === playerIdFromUrl)
-            if (imInGame) {
-              navigate(`/juego?room=${roomCode}&name=${encodeURIComponent(name)}&playerId=${playerIdFromUrl}`)
-            } else {
-              setError('El juego ya está en curso. Volvé al menú o uníte de nuevo.')
-            }
-            return
-          }
-
-          if (data.ok && Array.isArray(data.players)) {
-            setPlayerId(playerIdFromUrl)
-            setPlayers(
-              data.players.map((p: any) => ({
-                playerId: p.playerId,
-                username: p.username,
-                isCreator: p.isCreator,
-                hand: [],
-                hasUnoDeclared: p.hasUnoDeclared,
-                reaction: p.reaction,
-              }))
-            )
-          }
-        } catch (err: any) {
-          // 503 con retryable: degradación temporal, seguir polling.
-          if (err.status === 503 && err.retryable === true) {
-            setError('Reconectando con la sala...')
-            return
-          }
-          // 404 real: notFound:true, o 404 sin retryable (compat transitoria).
-          // Sala no sincronizada aún: intentar unirse de nuevo. Si también da 404 real,
-          // la sala realmente no existe.
-          if (err.status === 404 && (err.notFound === true || err.retryable !== true)) {
-            try {
-              const pid = `p-${Math.random().toString(36).slice(2, 9)}`
-              const res = await joinRoom(roomCode, pid, getClientId())
-              if (res.ok) {
-                setPlayerId(pid)
-                setPlayers(res.players || [])
-              } else {
-                setRoomNotFound(true)
-                setError('Esta sala ya no existe. Creá una nueva o uníte a otra.')
-              }
-            } catch (joinErr: any) {
-              // 503 en el reintento: no marcar como perdida, seguir polling.
-              if (joinErr.status === 503 && joinErr.retryable === true) {
-                setError('Reconectando con la sala...')
-                return
-              }
-              if (joinErr.status === 404 && (joinErr.notFound === true || joinErr.retryable !== true)) {
-                setRoomNotFound(true)
-                setError('Esta sala ya no existe. Creá una nueva o uníte a otra.')
-              } else {
-                setError(joinErr.message || 'No se pudo unirse a la sala')
-              }
-            }
-            return
-          }
-          setError(err.message || 'Error al consultar el estado inicial')
-        }
+      // Sin identidad conocida: crearla y persistirla antes de unirse.
+      if (!playerId) {
+        const pid = `p-${Math.random().toString(36).slice(2, 9)}`
+        setPlayerId(pid)
+        persistPlayerId(pid)
         return
       }
 
-      const pid = `p-${Math.random().toString(36).slice(2, 9)}`
-      setPlayerId(pid)
-
       const ac = new AbortController()
       abortRef.current = ac
-
       try {
-        const res = await joinRoom(roomCode, pid, getClientId())
+        // Unirse / reanudar (idempotente por clientId; reintenta 503 hasta 3x).
+        const res = await joinWithRetry()
         if (ac.signal.aborted) return
-        if (res.ok) {
-          setPlayers(res.players || [])
-        } else {
-          setError(res.error || 'No se pudo unirse a la sala')
-        }
+        const resolved = res.playerId || playerId
+        if (resolved !== playerId) setPlayerId(resolved)
+        persistPlayerId(resolved)
+        setPlayers(res.players || [])
+        await fetchPlayers()
       } catch (err: any) {
         if (ac.signal.aborted) return
-        // 503 con retryable: degradación temporal, no marcar como perdida.
-        if (err.status === 503 && err.retryable === true) {
-          setError('Reconectando con la sala...')
-          return
-        }
-        // 404 real: notFound:true, o 404 sin retryable (compat transitoria).
         if (err.status === 404 && (err.notFound === true || err.retryable !== true)) {
           setRoomNotFound(true)
           setError('Esta sala ya no existe. Creá una nueva o uníte a otra.')
+          return
+        }
+        if (err.status === 403) {
+          setError('No eres parte de esta sala. Uníte de nuevo para continuar.')
           return
         }
         setError(err.message || 'No se pudo unirse a la sala')
@@ -200,12 +212,12 @@ export default function Lobby() {
 
     init()
 
-    const interval = setInterval(fetchPlayers, 3000)
+    const interval = setInterval(fetchPlayers, POLL_INTERVAL_MS)
     return () => {
       cancelPending()
       clearInterval(interval)
     }
-  }, [roomCode, name, playerIdFromUrl, playerId, fetchPlayers, cancelPending])
+  }, [roomCode, playerId, name, clientId, fetchPlayers, cancelPending])
 
   const handleStartGame = async () => {
     if (!isCreator || !playerId || startLoading) return
@@ -353,6 +365,22 @@ export default function Lobby() {
       {error && (
         <div className="mt-4 flex items-center gap-2 px-3 py-2 rounded-lg bg-[#D94848]/10 border border-[#D94848]/30 text-[#D94848] text-xs font-semibold uppercase">
           {error}
+        </div>
+      )}
+
+      {enterGame && playerId && (
+        <div className="mt-4 flex flex-col items-center gap-2">
+          <p className="text-xs font-semibold tracking-widest uppercase text-[#6B7280]">
+            La partida ya empezó y no entraste aún.
+          </p>
+          <button
+            onClick={() =>
+              navigate(`/juego?room=${roomCode}&name=${encodeURIComponent(name)}&playerId=${playerId}`)
+            }
+            className="btn-primary w-full h-12 text-white"
+          >
+            Entrar a la partida
+          </button>
         </div>
       )}
 

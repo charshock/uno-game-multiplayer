@@ -16,7 +16,16 @@ export default function Game() {
   const playerIdFromUrl = searchParams.get('playerId')
   const cpuPlayerIdFromUrl = searchParams.get('cpuPlayerId')
 
-  const [myPlayerId] = useState(() => playerIdFromUrl || `p-${Math.random().toString(36).slice(2, 9)}`)
+  const [myPlayerId] = useState(() => {
+    // Punto 1: recuperar playerId de la URL o del localStorage para que una
+    // recarga no deje a B sin identidad en la pantalla de juego.
+    if (playerIdFromUrl) return playerIdFromUrl
+    if (roomFromUrl) {
+      const saved = localStorage.getItem(`uno-player-id-${roomFromUrl}`)
+      if (saved) return saved
+    }
+    return `p-${Math.random().toString(36).slice(2, 9)}`
+  })
   const [cpuPlayerId] = useState(() => cpuPlayerIdFromUrl || `cpu-${Math.random().toString(36).slice(2, 9)}`)
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null)
   const [showColorPicker, setShowColorPicker] = useState(false)
