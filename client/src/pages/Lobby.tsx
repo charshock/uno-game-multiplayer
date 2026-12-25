@@ -229,6 +229,12 @@ export default function Lobby() {
           setStartLoading(false)
           return
         }
+        // 400 "La partida ya está en curso": doble-init legítimo, entrar a la partida.
+        if (res.status === 400) {
+          setStarted(true)
+          navigate(`/juego?room=${roomCode}&host=true&name=${name}&playerId=${playerId}`)
+          return
+        }
         // 404 real: notFound:true, o 404 sin retryable (compat transitoria).
         if (res.status === 404 && (data.notFound === true || data.retryable !== true)) {
           setRoomNotFound(true)

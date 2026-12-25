@@ -165,6 +165,12 @@ export function useUnoGame(initialPlayers: Player[], myPlayerId?: string, roomId
         setError('Reconectando con la sala...')
         return
       }
+      // 400 "La partida ya está en curso": doble-init legítimo.
+      // Obtener el estado actual y entrar a la partida en lugar de error fatal.
+      if (err.status === 400) {
+        await fetchState()
+        return
+      }
       // 404 real: la sala no existe en el servidor.
       if (err.status === 404 && (err.notFound === true || err.retryable !== true)) {
         setRoomNotFound(true)

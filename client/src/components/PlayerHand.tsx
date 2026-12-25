@@ -19,7 +19,11 @@ export const PlayerHand: React.FC<PlayerHandProps> = ({
   onSelectCard,
 }) => {
   const turnRing = isMyTurn ? 'ring-4 ring-[#3B82F6] ring-offset-2 rounded-[20px] p-2' : ''
-  const rotations = player.hand.map((_, i) => (i % 2 === 0 ? -4 : 3))
+  // El servidor solo envía handSize para jugadores remotos; la mano completa
+  // (hand) solo llega para el jugador local vía myHand.
+  const hand = player.hand ?? []
+  const handCount = player.handSize ?? hand.length
+  const rotations = hand.map((_, i) => (i % 2 === 0 ? -4 : 3))
 
   return (
     <div className={`flex flex-col items-center gap-2 ${turnRing}`}>
@@ -28,12 +32,12 @@ export const PlayerHand: React.FC<PlayerHandProps> = ({
           {player.username}
         </span>
         {player.isCreator && <span className="label-xs bg-[#1F2229] text-[#3B82F6] rounded-full px-2 py-0.5 border border-[#3B82F6]/30">creador</span>}
-        {player.hand.length === 1 && !player.hasUnoDeclared && (
+        {handCount === 1 && !player.hasUnoDeclared && (
           <span className="label-xs bg-[#D94848]/10 text-[#D94848] rounded px-2 py-0.5 border border-[#D94848]/30 animate-pulse">UNO!</span>
         )}
       </div>
       <div className="flex flex-wrap justify-center gap-1 overflow-x-auto pb-2 max-w-full">
-        {player.hand.map((card, i) => (
+        {hand.map((card, i) => (
           <UnoCard
             key={card.id}
             color={card.color as 'red' | 'blue' | 'yellow' | 'green' | 'black'}
@@ -48,10 +52,24 @@ export const PlayerHand: React.FC<PlayerHandProps> = ({
             }}
           />
         ))}
-        {player.hand.length === 0 && <span className="label-xs text-[#6B7280] italic">Sin cartas</span>}
+        {!player.hand && handCount > 0 && (
+          <>
+            {[...Array(handCount)].map((_, i) => (
+              <UnoCard
+                key={`placeholder-${i}`}
+                color="red"
+                value="0"
+                rotationDeg={i % 2 === 0 ? -4 : 3}
+                size="md"
+                disabled
+              />
+            ))}
+          </>
+        )}
+        {handCount === 0 && <span className="label-xs text-[#6B7280] italic">Sin cartas</span>}
       </div>
       <div className="label-xs text-[#6B7280]">
-        {player.hand.length} carta{player.hand.length !== 1 ? 's' : ''}
+        {handCount} carta{handCount !== 1 ? 's' : ''}
       </div>
     </div>
   )

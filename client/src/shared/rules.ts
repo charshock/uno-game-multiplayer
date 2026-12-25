@@ -124,6 +124,8 @@ export function createInitialGameState(players: Player[], deck: Card[]): GameSta
     currentPlayerId: playersWithHand[0].playerId,
     direction: "clockwise",
     topCard,
+    deckSize: finalDeck.length,
+    discardPileSize: 1,
     deck: finalDeck,
     discardPile: [topCard],
     unoRequired: [],
@@ -238,7 +240,7 @@ export function applyCardPlay(
   const card = player.hand[cardIndex];
 
   const newHand = player.hand.filter((c) => c.id !== cardId);
-  const newDiscardPile = [...gameState.discardPile, { ...card, ownerId: null }];
+  const newDiscardPile = [...(gameState.discardPile ?? []), { ...card, ownerId: null }];
   const newDeck = gameState.deck;
 
   let drawPenalty = gameState.drawPenalty;
@@ -306,7 +308,7 @@ export function applyCardPlay(
   };
 
   const winnerId = hasNoCards(newPlayer) ? newPlayer.playerId : null;
-  if (winnerId) {
+  if (winnerId && newRoom.gameState) {
     newRoom.gameState.winnerId = winnerId;
     newRoom.status = "finished";
   }
@@ -326,9 +328,10 @@ export function applyDrawCard(
   let drawnCard: Card | null = null;
 
   if (drawPenalty > 0) {
-    drawnCard = gameState.deck[0];
+    const deck = gameState.deck ?? [];
+    drawnCard = deck[0];
     if (drawnCard) {
-      const newDeck = gameState.deck.slice(1);
+      const newDeck = deck.slice(1);
       const newPlayer: Player = {
         ...player,
         hand: [...player.hand, { ...drawnCard, ownerId: playerId }],
@@ -388,7 +391,7 @@ export function applyDeclareUno(room: Room, playerId: string): Room {
 
 export function applyUnoPenalty(room: Room, playerId: string): Room {
   const playerIndex = getPlayerIndexById(room.players, playerId);
-  const deck = [...room.gameState!.deck];
+  const deck = [...(room.gameState?.deck ?? [])];
   const drawnCards = deck.splice(0, UNO_PENALTY_CARDS);
 
   const newPlayers = [...room.players];

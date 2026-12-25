@@ -256,7 +256,7 @@ export default function Game() {
           opponent={opponent ?? null}
           currentPlayerId={gameState?.currentPlayerId ?? null}
           topCard={gameState?.topCard ?? { id: 'top-1', color: 'red', value: '0', ownerId: null }}
-          deckCount={gameState?.deck.length ?? 0}
+          deckCount={gameState?.deckSize ?? 0}
           onExit={() => navigate('/')}
           onDrawCard={handleDrawCard}
           onPlayCard={handlePlayCard}
@@ -277,6 +277,31 @@ export default function Game() {
         <div className="fixed top-4 left-4 right-4 flex justify-center z-50">
           <div className="bg-[#D94848]/10 border border-[#D94848]/30 text-[#D94848] text-xs font-semibold uppercase px-3 py-2 rounded-lg">
             {error}
+          </div>
+        </div>
+      )}
+
+      {/* Guarda contra pantalla negra: si el juego dice playing pero faltan datos esenciales,
+          mostrar error claro con salida en lugar de renderizar vacío. */}
+      {room && room.status === 'playing' && (!gameState || !gameState.topCard) && (
+        <div className="min-h-[100dvh] flex flex-col items-center justify-center p-1.5 bg-[#0A0D12]">
+          <div className="w-full max-w-[380px] bg-[#121519] border border-[rgba(255,255,255,0.08)] rounded-[24px] p-6 flex flex-col gap-4 text-center">
+            <h2 className="text-xl font-black italic uppercase text-white mb-2">Datos incompletos</h2>
+            <p className="text-xs font-semibold tracking-widest text-[#6B7280] mb-4">
+              No se pudo cargar el estado de la partida. Reintentando...
+            </p>
+            <button
+              onClick={() => fetchState()}
+              className="btn-primary w-full h-12 text-white"
+            >
+              Reintentar
+            </button>
+            <button
+              onClick={() => navigate('/')}
+              className="btn-secondary w-full h-12 text-[#D1D5DB]"
+            >
+              Volver al lobby
+            </button>
           </div>
         </div>
       )}

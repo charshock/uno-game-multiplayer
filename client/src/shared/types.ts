@@ -41,6 +41,7 @@ export interface Player {
   reaction: ReactionType;
   joinedAt: number; // timestamp de unión a la sala
   sessionId?: string; // ID de sesión del jugador para validación de autenticación
+  handSize?: number; // tamaño de mano (servidor no envía hand para remotos)
 }
 
 export interface Room {
@@ -59,8 +60,10 @@ export interface GameState {
   currentPlayerId: string;
   direction: GameDirection;
   topCard: Card;
-  deck: Card[];
-  discardPile: Card[];
+  deckSize: number; // tamaño del mazo (servidor no envía deck completo)
+  discardPileSize: number; // tamaño del descarte (servidor no envía cartas)
+  deck?: Card[]; // solo en simulación local (CPU); servidor no lo envía
+  discardPile?: Card[]; // solo en simulación local (CPU); servidor no lo envía
   unoRequired: string[]; // IDs de jugadores que deben declarar UNO
   drawPenalty: number; // cartas por robar por efecto acumulado
   lastAction: {
