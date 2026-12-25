@@ -316,20 +316,27 @@ export const GameTable: React.FC<GameTableProps> = ({
           <DirectionIndicator direction={direction} />
           {topCard && (
             <div className="flex flex-col items-center gap-1">
-              <UnoCard
-                color={topCard.color as UnoCardColor}
-                value={topCard.value}
-                size="md"
-                disabled
-                rotationDeg={3}
-                className="ring-2 ring-[#3B82F6] ring-offset-1 shadow-lg"
-              />
+              <div className="relative">
+                <UnoCard
+                  color={topCard.color as UnoCardColor}
+                  value={topCard.value}
+                  size="md"
+                  disabled
+                  rotationDeg={3}
+                  className="ring-2 ring-[#3B82F6] ring-offset-1 shadow-lg z-10"
+                />
+                {/* Pista sutil: las cartas se juegan arriba de esta pila */}
+                <div className="absolute -top-2 left-1/2 -translate-x-1/2 w-6 h-1 bg-white/10 rounded-full" />
+              </div>
               <div className={`w-4 h-4 rounded-full border border-white/20 shadow-lg ${colorCls}`}></div>
               <span className={`text-[0.55rem] font-black italic uppercase ${textColor === '#FFFFFF' ? 'text-white' : 'text-[#0A0D12]'}`}>
                 {topSymbol}
               </span>
               <span className="text-[0.55rem] font-semibold tracking-widest uppercase text-[#6B7280]">
-                DESCARTE
+                Carta en juego
+              </span>
+              <span className="text-[0.45rem] font-medium tracking-widest uppercase text-[#6B7280]/60">
+                Toca tu carta para jugarla aquí
               </span>
             </div>
           )}

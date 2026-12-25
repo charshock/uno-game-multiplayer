@@ -65,7 +65,8 @@ export function useUnoGame(initialPlayers: Player[], myPlayerId?: string, roomId
       const currentPlayers = Array.isArray(room.players) ? room.players : []
       const serverPlayers = Array.isArray(data.players) ? data.players : []
 
-      // Actualizar mano propia y estado seguro del servidor
+      // Actualizar mano propia y estado seguro del servidor (jugadores que ya
+      // están en el estado local).
       const updatedPlayers = currentPlayers.map((p) => {
         const sp = serverPlayers.find((x: any) => x.playerId === p.playerId)
         return sp
@@ -73,9 +74,29 @@ export function useUnoGame(initialPlayers: Player[], myPlayerId?: string, roomId
           : p
       })
 
+      // Agregar jugadores remotos del servidor que aún no están en el estado
+      // local (p.ej. oponentes que se unieron después de que este cliente
+      // arrancó). Sin esto, la fila de oponentes arriba de la mesa queda vacía.
+      const existingIds = new Set(updatedPlayers.map((p) => p.playerId))
+      const mergedPlayers = [...updatedPlayers]
+      for (const sp of serverPlayers) {
+        if (!existingIds.has(sp.playerId)) {
+          mergedPlayers.push({
+            playerId: sp.playerId,
+            username: sp.username,
+            isCreator: sp.isCreator,
+            hand: [],
+            hasUnoDeclared: sp.hasUnoDeclared,
+            reaction: sp.reaction,
+            joinedAt: Date.now(),
+          })
+          existingIds.add(sp.playerId)
+        }
+      }
+
       setRoom((prev) => ({
         ...prev,
-        players: updatedPlayers,
+        players: mergedPlayers,
         status: data.status,
         gameState: data.gameState || prev.gameState,
       }))
