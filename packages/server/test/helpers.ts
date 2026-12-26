@@ -56,6 +56,8 @@ export interface RoomView {
     lastRoundPoints: number;
     roundNumber: number;
     drawPileCount: number;
+    /** Epoch ms del vencimiento del turno actual; null sin partida en curso. */
+    turnDeadlineAt: number | null;
   } | null;
   chat: { id: string; playerId: string; name: string; avatar: string; text: string; at: number }[];
 }

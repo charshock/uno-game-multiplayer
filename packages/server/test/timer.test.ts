@@ -77,9 +77,10 @@ describe('timer de turnos (servidor Node)', () => {
     const handBefore = game.players.find((p) => p.id === turnId)!.hand.length;
     expect(room.state.turnDeadlineAt).not.toBeNull();
 
-    // Vista con el deadline expuesto al cliente.
+    // Vista con el deadline expuesto al cliente (raíz y vista de juego).
     const view0 = await nextView(host, (v) => v.status === 'playing');
     expect(view0.turnDeadlineAt).toBe(room.state.turnDeadlineAt);
+    expect(view0.game?.turnDeadlineAt).toBe(room.state.turnDeadlineAt);
 
     // Se fuerza el vencimiento: el barrido (1 s) lo aplica y lo difunde.
     const eventsPromise = nextEvents(

@@ -355,6 +355,9 @@ export class RoomCore {
         lastRoundPoints: game.lastRoundPoints,
         roundNumber: game.roundNumber,
         drawPileCount: game.drawPile.length,
+        // También dentro de la vista de juego (el cliente la lee de aquí);
+        // la raíz de la vista la trae siempre, haya o no partida.
+        turnDeadlineAt: room.turnDeadlineAt,
       };
     }
     const hostId = this.effectiveHostId();

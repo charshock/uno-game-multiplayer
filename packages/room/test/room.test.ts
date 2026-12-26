@@ -71,10 +71,14 @@ describe('timer de turnos (RoomCore)', () => {
     const delta = room.state.turnDeadlineAt! - Date.now();
     expect(delta).toBeGreaterThan(TURN_DURATION_MS - 2000);
     expect(delta).toBeLessThanOrEqual(TURN_DURATION_MS);
+    // La vista lo expone en la raíz y también dentro de la vista de juego
+    // (el cliente lee game.turnDeadlineAt).
     const view = room.buildView(turnPlayerId(room), '¡Una!') as {
       turnDeadlineAt: number | null;
+      game: { turnDeadlineAt: number | null } | null;
     };
     expect(view.turnDeadlineAt).toBe(room.state.turnDeadlineAt);
+    expect(view.game?.turnDeadlineAt).toBe(room.state.turnDeadlineAt);
   });
 
   it('cada acción exitosa reinicia el deadline', async () => {
