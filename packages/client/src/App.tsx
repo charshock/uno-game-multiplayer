@@ -1358,7 +1358,7 @@ export default function App() {
                 // directo, las primeras cartas quedan fuera de alcance).
                 <div className="overflow-x-auto no-scrollbar">
                 <div
-                  className="flex w-max min-w-full justify-center px-6 pt-9 pb-3"
+                  className="hand-row flex w-max min-w-full justify-center px-6 pt-9 pb-3"
                   style={{ '--hand-overlap': `-${overlap}px` } as React.CSSProperties}
                 >
                   <AnimatePresence initial={false}>
@@ -1371,7 +1371,12 @@ export default function App() {
                           exit={{ y: -90, opacity: 0, scale: 1.25, rotate: 10 }}
                           transition={{ type: 'spring', stiffness: 380, damping: 24, delay: Math.min(i * 0.03, 0.3) }}
                           className="flex-none"
-                          style={{ zIndex: playable ? 3 : 1 }}>
+                          style={{
+                            zIndex: playable ? 3 : 1,
+                            // El solape va en el contenedor: en la carta lo
+                            // anulaba la regla :first-child (margen computado 0).
+                            marginLeft: i === 0 ? 0 : 'calc(var(--hand-overlap, -26px) * var(--hand-scale, 1))',
+                          }}>
                           <GameCard card={card}
                             className={`hand-card ${playable ? 'playable' : myTurn ? 'dim' : ''}`}
                             onClick={() => onCardTap(card)} />
