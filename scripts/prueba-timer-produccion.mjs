@@ -85,7 +85,8 @@ await a.waitFor((c) => c.view?.players.length === 2, 'lobby con 2');
 
 const start = await a.emitAck('game:start', {});
 check('inicia partida', start.ok === true, start.error ?? '');
-await a.waitFor((c) => c.view?.status === 'playing', 'jugando');
+await a.waitFor((c) => c.view?.status === 'playing' && c.view?.game, 'jugando');
+await b.waitFor((c) => c.view?.status === 'playing' && c.view?.game, 'jugando B');
 
 // Nadie juega: tras ~20 s debe caer el castigo sobre quien tenga el turno.
 const handA0 = a.view.game.yourHand.length;
