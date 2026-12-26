@@ -1,0 +1,40 @@
+{
+  // ¡Una! en Cloudflare (plan GRATIS): Worker + Durable Objects + assets.
+  // Una sala = un Durable Object (SQLite-backed, el único tipo del plan Free).
+  // Despliegue: ver DESPLIEGUE-CLOUDFLARE.md en la raíz del proyecto.
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "una-juego",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  // Sin nodejs_compat: el código usa solo APIs web estándar.
+
+  // Cliente React compilado, servido por el mismo Worker.
+  // Antes de desplegar hay que compilar: npm run build (en la raíz).
+  "assets": {
+    "directory": "../client/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/ws/*", "/health"]
+  },
+
+  "durable_objects": {
+    "bindings": [
+      { "name": "ROOMS", "class_name": "RoomDurableObject" }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["RoomDurableObject"]
+    }
+  ],
+
+  // Nombre visible del juego (opcional; cámbialo por tu nick).
+  "vars": {
+    "GAME_NAME": "¡Una!"
+  },
+
+  "observability": {
+    "enabled": true
+  }
+}

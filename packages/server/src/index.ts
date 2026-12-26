@@ -1,165 +1,75 @@
 import { createServer as createHttpServer, type Server as HttpServer } from 'node:http';
-import { randomInt, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
-import { Server as SocketServer, type Socket } from 'socket.io';
-import {
-  applyAction,
-  createGame,
-  legalActions,
-  removePlayer,
-  setConnected,
-  topCard,
-  DEFAULT_CONFIG,
-  type Action,
-  type GameConfig,
-  type GameState,
-} from '@una/engine';
+import { WebSocket, WebSocketServer } from 'ws';
+import { RoomCore, makeRoomCode, type RoomResult } from '@una/room';
 
 export const GAME_NAME = process.env.GAME_NAME ?? '¡Una!';
 
-interface RoomPlayer {
-  id: string;
-  name: string;
-  avatar: string;
-  token: string;
-  socketId: string | null;
-  connected: boolean;
-  disconnectedAt: number | null;
-}
-
-interface ChatMessage {
-  id: string;
-  playerId: string;
-  name: string;
-  avatar: string;
-  text: string;
-  at: number;
-}
-
-interface Room {
-  code: string;
-  hostId: string;
-  players: Map<string, RoomPlayer>;
-  order: string[];
-  config: GameConfig;
-  status: 'lobby' | 'playing' | 'roundEnd';
-  game: GameState | null;
-  chat: ChatMessage[];
-  lastActivity: number;
-}
-
-const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // sin 0/O ni 1/I
-const MAX_PLAYERS = 10;
-const ROOM_TTL_MS = 2 * 60 * 60 * 1000;
+// Transporte: WebSocket nativo JSON (mismo protocolo que Cloudflare).
+// - POST /api/rooms crea la sala y responde { ok: true, code }.
+// - WS /ws/:code; el primer mensaje útil es room:join y el servidor fija
+//   la identidad (playerId) de ese socket desde entonces.
+// - Cliente -> servidor: { id?: number, event: string, payload?: unknown }
+// - Respuesta con id: { id, event: 'ack', payload: { ok, ... } }
+// - Pushes: { event, payload } — room:view (personal), game:events,
+//   chat:message, room:kicked, error.
+// Toda la lógica de salas vive en @una/room (RoomCore); aquí solo sockets.
 
 export interface AppServer {
   http: HttpServer;
-  io: SocketServer;
-  rooms: Map<string, Room>;
+  rooms: Map<string, RoomCore>;
   listen: (port: number) => Promise<number>;
   close: () => Promise<void>;
 }
 
-function makeCode(rooms: Map<string, Room>): string {
-  for (let attempt = 0; attempt < 100; attempt++) {
-    let code = '';
-    for (let i = 0; i < 6; i++) code += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
-    if (!rooms.has(code)) return code;
-  }
-  throw new Error('No se pudo generar código de sala');
+interface SocketIdentity {
+  code: string;
+  playerId: string | null;
 }
 
-function cleanName(raw: unknown): string {
-  const name = String(raw ?? '').trim().slice(0, 20);
-  return name || 'Jugador';
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
-
-function cleanAvatar(raw: unknown): string {
-  const avatar = String(raw ?? '🦊').trim().slice(0, 8);
-  return avatar || '🦊';
-}
-
-function uniqueName(room: Room, base: string, exceptId?: string): string {
-  const taken = new Set(
-    [...room.players.values()].filter((p) => p.id !== exceptId).map((p) => p.name.toLowerCase()),
-  );
-  if (!taken.has(base.toLowerCase())) return base;
-  for (let i = 2; i < 100; i++) {
-    const candidate = `${base} ${i}`;
-    if (!taken.has(candidate.toLowerCase())) return candidate;
-  }
-  return base;
-}
-
-/** Vista personal: jamás incluye cartas ajenas (TDD §4). */
-export function buildView(room: Room, playerId: string) {
-  const game = room.game;
-  const me = room.players.get(playerId);
-  let gameView = null;
-  if (game && me) {
-    const myLegal = legalActions(game, playerId);
-    const legalCardIds = [
-      ...new Set(
-        myLegal.filter((a) => a.type === 'playCard').map((a) => (a as { cardId: string }).cardId),
-      ),
-    ];
-    const myEnginePlayer = game.players.find((p) => p.id === playerId);
-    gameView = {
-      yourHand: myEnginePlayer?.hand ?? [],
-      topCard: topCard(game),
-      currentColor: game.currentColor,
-      turnPlayerId: game.players[game.turnIndex]?.id ?? null,
-      direction: game.direction,
-      pendingDraw: game.pendingDraw,
-      pendingKind: game.pendingKind,
-      phase: game.phase,
-      drawnCardId: game.players[game.turnIndex]?.id === playerId ? game.drawnCardId : null,
-      legalCardIds,
-      canDraw: myLegal.some((a) => a.type === 'drawCard'),
-      canPass: myLegal.some((a) => a.type === 'passAfterDraw'),
-      unoWindow: game.unoWindow,
-      roundWinnerId: game.roundWinnerId,
-      lastRoundPoints: game.lastRoundPoints,
-      roundNumber: game.roundNumber,
-      drawPileCount: game.drawPile.length,
-    };
-  }
-  return {
-    gameName: GAME_NAME,
-    code: room.code,
-    status: room.status,
-    hostId: room.hostId,
-    youId: playerId,
-    config: room.config,
-    players: room.order
-      .map((id) => room.players.get(id))
-      .filter((p): p is RoomPlayer => Boolean(p))
-      .map((p) => ({
-        id: p.id,
-        name: p.name,
-        avatar: p.avatar,
-        connected: p.connected,
-        isHost: p.id === room.hostId,
-        cardCount: game?.players.find((gp) => gp.id === p.id)?.hand.length ?? 0,
-        score: game?.scores[p.id] ?? 0,
-      })),
-    game: gameView,
-    chat: room.chat.slice(-60),
-  };
-}
-
-export type RoomView = ReturnType<typeof buildView>;
 
 export function createAppServer(): AppServer {
-  const rooms = new Map<string, Room>();
+  const rooms = new Map<string, RoomCore>();
+  // code -> playerId -> socket vigente de ese jugador
+  const socketsByRoom = new Map<string, Map<string, WebSocket>>();
   const app = express();
   app.disable('x-powered-by');
 
+  // CORS abierto como el socket.io anterior (el cliente va por proxy o
+  // mismo origen, pero así un cliente servido aparte también funciona).
+  app.use((req, res, next) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
   app.get('/health', (_req, res) => {
     res.json({ ok: true, game: GAME_NAME, rooms: rooms.size });
+  });
+
+  app.post('/api/rooms', (_req, res) => {
+    let code = makeRoomCode();
+    for (let attempt = 0; rooms.has(code) && attempt < 100; attempt++) {
+      code = makeRoomCode();
+    }
+    if (rooms.has(code)) {
+      res.status(500).json({ ok: false, error: 'No se pudo generar código de sala' });
+      return;
+    }
+    rooms.set(code, RoomCore.create(code));
+    console.log(`[sala ${code}] creada`);
+    res.json({ ok: true, code });
   });
 
   // Cliente compilado (producción): mismo servidor, un solo puerto (ODD §2)
@@ -177,306 +87,267 @@ export function createAppServer(): AppServer {
   }
 
   const http = createHttpServer(app);
-  const io = new SocketServer(http, { cors: { origin: true } });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
 
-  function broadcast(room: Room): void {
-    room.lastActivity = Date.now();
-    for (const p of room.players.values()) {
-      if (p.socketId) io.to(p.socketId).emit('room:view', buildView(room, p.id));
+  function send(socket: WebSocket, event: string, payload: unknown): void {
+    if (socket.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ event, payload }));
     }
   }
 
-  function emitEvents(room: Room, events: unknown[]): void {
-    for (const p of room.players.values()) {
-      if (p.socketId) io.to(p.socketId).emit('game:events', events);
+  function sendAck(socket: WebSocket, id: number, payload: Record<string, unknown>): void {
+    if (socket.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ id, event: 'ack', payload }));
     }
   }
 
-  function syncStatus(room: Room): void {
-    if (!room.game) room.status = 'lobby';
-    else room.status = room.game.phase === 'roundEnd' ? 'roundEnd' : 'playing';
+  /** Vista personal a cada jugador conectado de la sala. */
+  function broadcastViews(room: RoomCore): void {
+    const sockets = socketsByRoom.get(room.state.code);
+    if (!sockets) return;
+    for (const player of room.state.players) {
+      const socket = sockets.get(player.id);
+      if (socket) send(socket, 'room:view', room.buildView(player.id, GAME_NAME));
+    }
+  }
+
+  function pushToRoom(room: RoomCore, event: string, payload: unknown): void {
+    const sockets = socketsByRoom.get(room.state.code);
+    if (!sockets) return;
+    for (const player of room.state.players) {
+      const socket = sockets.get(player.id);
+      if (socket) send(socket, event, payload);
+    }
+  }
+
+  /**
+   * Aplica el resultado de RoomCore al transporte: ack al actor (si el
+   * mensaje traía id) y luego los pushes en el orden original
+   * (expulsado, eventos, chat, vistas personales).
+   */
+  function deliver(
+    room: RoomCore,
+    socket: WebSocket,
+    id: number | undefined,
+    result: RoomResult,
+  ): void {
+    if (!result.ok) {
+      if (id !== undefined) sendAck(socket, id, { ok: false, error: result.error });
+      else send(socket, 'error', { error: result.error });
+      if (result.broadcast) broadcastViews(room);
+      return;
+    }
+    if (id !== undefined) sendAck(socket, id, result.ack ?? { ok: true });
+    if (result.kickedPlayerId) {
+      const sockets = socketsByRoom.get(room.state.code);
+      const kickedSocket = sockets?.get(result.kickedPlayerId);
+      if (kickedSocket) {
+        send(kickedSocket, 'room:kicked', { error: 'El anfitrión te sacó de la sala' });
+        sockets?.delete(result.kickedPlayerId);
+        kickedSocket.close();
+      }
+    }
+    if (result.events && result.events.length > 0) {
+      pushToRoom(room, 'game:events', result.events);
+    }
+    if (result.chatMessage) pushToRoom(room, 'chat:message', result.chatMessage);
+    if (result.deleted) {
+      rooms.delete(room.state.code);
+      socketsByRoom.delete(room.state.code);
+      console.log(`[sala ${room.state.code}] vacía, eliminada`);
+    } else if (result.broadcast) {
+      broadcastViews(room);
+    }
   }
 
   // Expiración de salas inactivas / vacías
   const sweeper = setInterval(() => {
     const now = Date.now();
     for (const [code, room] of rooms) {
-      const anyoneConnected = [...room.players.values()].some((p) => p.connected);
-      if ((!anyoneConnected && now - room.lastActivity > 30 * 60 * 1000) ||
-          now - room.lastActivity > ROOM_TTL_MS) {
+      if (room.isExpired(now)) {
         rooms.delete(code);
+        socketsByRoom.delete(code);
         console.log(`[sala ${code}] expirada`);
       }
     }
   }, 5 * 60 * 1000);
   sweeper.unref();
 
-  io.on('connection', (socket: Socket) => {
-    let roomCode: string | null = null;
-    let playerId: string | null = null;
-    const rate = { chat: [] as number[], action: [] as number[] };
-    const rateOk = (bucket: number[], limit: number, windowMs: number): boolean => {
-      const now = Date.now();
-      while (bucket.length && now - bucket[0] > windowMs) bucket.shift();
-      if (bucket.length >= limit) return false;
-      bucket.push(now);
-      return true;
-    };
-    const fail = (ack: unknown, message: string) => {
-      if (typeof ack === 'function') (ack as (r: unknown) => void)({ ok: false, error: message });
-      else socket.emit('error', { error: message });
-    };
-    const getRoom = (): Room | null => (roomCode ? rooms.get(roomCode) ?? null : null);
-
-    function attach(room: Room, player: RoomPlayer): void {
-      // Si había otro socket con esta identidad, se reemplaza
-      if (player.socketId && player.socketId !== socket.id) {
-        io.sockets.sockets.get(player.socketId)?.disconnect(true);
-      }
-      player.socketId = socket.id;
-      player.connected = true;
-      player.disconnectedAt = null;
-      roomCode = room.code;
-      playerId = player.id;
-      if (room.game) room.game = setConnected(room.game, player.id, true);
+  http.on('upgrade', (req, socket, head) => {
+    const pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
+    const match = /^\/ws\/([A-Za-z0-9]+)$/.exec(pathname);
+    if (!match) {
+      socket.destroy();
+      return;
     }
-
-    socket.on('room:create', (payload: { name?: string; avatar?: string }, ack) => {
-      const code = makeCode(rooms);
-      const player: RoomPlayer = {
-        id: randomUUID(),
-        name: cleanName(payload?.name),
-        avatar: cleanAvatar(payload?.avatar),
-        token: randomUUID(),
-        socketId: null,
-        connected: false,
-        disconnectedAt: null,
-      };
-      const room: Room = {
-        code,
-        hostId: player.id,
-        players: new Map([[player.id, player]]),
-        order: [player.id],
-        config: structuredClone(DEFAULT_CONFIG),
-        status: 'lobby',
-        game: null,
-        chat: [],
-        lastActivity: Date.now(),
-      };
-      rooms.set(code, room);
-      attach(room, player);
-      console.log(`[sala ${code}] creada por ${player.name}`);
-      if (typeof ack === 'function') {
-        ack({ ok: true, code, playerId: player.id, token: player.token });
-      }
-      broadcast(room);
-    });
-
-    socket.on(
-      'room:join',
-      (payload: { code?: string; name?: string; avatar?: string; token?: string }, ack) => {
-        const code = String(payload?.code ?? '').trim().toUpperCase();
-        const room = rooms.get(code);
-        if (!room) return fail(ack, 'Esa sala no existe. Revisa el código.');
-        // Reconexión con token
-        if (payload?.token) {
-          const existing = [...room.players.values()].find((p) => p.token === payload.token);
-          if (existing) {
-            attach(room, existing);
-            console.log(`[sala ${code}] ${existing.name} se reconectó`);
-            if (typeof ack === 'function') {
-              ack({ ok: true, code, playerId: existing.id, token: existing.token, reconnected: true });
-            }
-            broadcast(room);
-            return;
-          }
-        }
-        if (room.status !== 'lobby') {
-          return fail(ack, 'La partida ya empezó. Pide que te esperen a la revancha o crea otra sala.');
-        }
-        if (room.players.size >= MAX_PLAYERS) return fail(ack, 'La sala está llena (10 jugadores).');
-        const player: RoomPlayer = {
-          id: randomUUID(),
-          name: uniqueName(room, cleanName(payload?.name)),
-          avatar: cleanAvatar(payload?.avatar),
-          token: randomUUID(),
-          socketId: null,
-          connected: false,
-          disconnectedAt: null,
-        };
-        room.players.set(player.id, player);
-        room.order.push(player.id);
-        attach(room, player);
-        console.log(`[sala ${code}] entró ${player.name} (${room.players.size}/10)`);
-        if (typeof ack === 'function') {
-          ack({ ok: true, code, playerId: player.id, token: player.token });
-        }
-        broadcast(room);
-      },
-    );
-
-    socket.on('room:configure', (payload: { packs?: Partial<GameConfig['packs']> }, ack) => {
-      const room = getRoom();
-      if (!room || !playerId) return fail(ack, 'No estás en una sala');
-      if (room.hostId !== playerId) return fail(ack, 'Solo el anfitrión configura la sala');
-      if (room.status !== 'lobby') return fail(ack, 'Solo se configura en el lobby');
-      if (payload?.packs) Object.assign(room.config.packs, payload.packs);
-      broadcast(room);
-      if (typeof ack === 'function') ack({ ok: true });
-    });
-
-    socket.on('game:start', (_payload, ack) => {
-      const room = getRoom();
-      if (!room || !playerId) return fail(ack, 'No estás en una sala');
-      if (room.hostId !== playerId) return fail(ack, 'Solo el anfitrión inicia la partida');
-      if (room.status !== 'lobby') return fail(ack, 'La partida ya empezó');
-      if (room.order.length < 2) return fail(ack, 'Se necesitan al menos 2 jugadores');
-      room.game = createGame(room.order, randomInt(1, 2 ** 31), room.config);
-      syncStatus(room);
-      console.log(`[sala ${room.code}] partida iniciada con ${room.order.length} jugadores`);
-      broadcast(room);
-      if (typeof ack === 'function') ack({ ok: true });
-    });
-
-    socket.on('game:rematch', (_payload, ack) => {
-      const room = getRoom();
-      if (!room || !playerId || !room.game) return fail(ack, 'No hay partida');
-      if (room.hostId !== playerId) return fail(ack, 'Solo el anfitrión pide la revancha');
-      if (room.status !== 'roundEnd') return fail(ack, 'La ronda aún no termina');
-      const ids = room.order.filter((id) => room.players.has(id));
-      if (ids.length < 2) return fail(ack, 'Se necesitan al menos 2 jugadores');
-      room.game = createGame(
-        ids,
-        randomInt(1, 2 ** 31),
-        room.config,
-        room.game.scores,
-        room.game.roundNumber + 1,
-      );
-      syncStatus(room);
-      console.log(`[sala ${room.code}] revancha, ronda ${room.game.roundNumber}`);
-      broadcast(room);
-      if (typeof ack === 'function') ack({ ok: true });
-    });
-
-    socket.on('room:backToLobby', (_payload, ack) => {
-      const room = getRoom();
-      if (!room || !playerId) return fail(ack, 'No estás en una sala');
-      if (room.hostId !== playerId) return fail(ack, 'Solo el anfitrión vuelve al lobby');
-      room.game = null;
-      syncStatus(room);
-      broadcast(room);
-      if (typeof ack === 'function') ack({ ok: true });
-    });
-
-    socket.on('game:action', (action: Action, ack) => {
-      const room = getRoom();
-      if (!room || !playerId || !room.game) return fail(ack, 'No hay partida en curso');
-      if (!rateOk(rate.action, 30, 5000)) return fail(ack, 'Vas muy rápido, espera un momento');
-      if (!action || typeof action.type !== 'string') return fail(ack, 'Acción inválida');
-      // El servidor impone la identidad: nadie juega por otro
-      const safeAction = { ...action, playerId } as Action;
-      const result = applyAction(room.game, safeAction);
-      if ('error' in result) return fail(ack, result.error);
-      room.game = result.state;
-      syncStatus(room);
-      emitEvents(room, result.events);
-      broadcast(room);
-      if (typeof ack === 'function') ack({ ok: true });
-    });
-
-    socket.on('host:kick', (payload: { targetId?: string }, ack) => {
-      const room = getRoom();
-      if (!room || !playerId) return fail(ack, 'No estás en una sala');
-      if (room.hostId !== playerId) return fail(ack, 'Solo el anfitrión puede expulsar');
-      const target = payload?.targetId ? room.players.get(payload.targetId) : undefined;
-      if (!target) return fail(ack, 'Jugador no encontrado');
-      if (target.id === room.hostId) return fail(ack, 'No te puedes expulsar a ti mismo');
-      if (room.status !== 'lobby' && target.connected) {
-        return fail(ack, 'En partida solo se expulsa a quien está desconectado');
-      }
-      if (target.socketId) {
-        io.to(target.socketId).emit('room:kicked', { error: 'El anfitrión te sacó de la sala' });
-        io.sockets.sockets.get(target.socketId)?.disconnect(true);
-      }
-      room.players.delete(target.id);
-      room.order = room.order.filter((id) => id !== target.id);
-      if (room.game) {
-        const result = removePlayer(room.game, target.id);
-        if (!('error' in result)) {
-          room.game = result.state;
-          emitEvents(room, result.events);
-        }
-      }
-      syncStatus(room);
-      console.log(`[sala ${room.code}] expulsado ${target.name}`);
-      broadcast(room);
-      if (typeof ack === 'function') ack({ ok: true });
-    });
-
-    socket.on('chat:send', (payload: { text?: string }, ack) => {
-      const room = getRoom();
-      if (!room || !playerId) return fail(ack, 'No estás en una sala');
-      if (!rateOk(rate.chat, 8, 5000)) return fail(ack, 'Vas muy rápido con el chat');
-      const text = String(payload?.text ?? '').trim().slice(0, 200);
-      if (!text) return fail(ack, 'Mensaje vacío');
-      const me = room.players.get(playerId)!;
-      const message: ChatMessage = {
-        id: randomUUID(),
-        playerId,
-        name: me.name,
-        avatar: me.avatar,
-        text,
-        at: Date.now(),
-      };
-      room.chat.push(message);
-      if (room.chat.length > 200) room.chat.splice(0, room.chat.length - 200);
-      for (const p of room.players.values()) {
-        if (p.socketId) io.to(p.socketId).emit('chat:message', message);
-      }
-      room.lastActivity = Date.now();
-      if (typeof ack === 'function') ack({ ok: true });
-    });
-
-    socket.on('room:leave', () => {
-      const room = getRoom();
-      if (!room || !playerId) return;
-      const me = room.players.get(playerId);
-      if (!me) return;
-      if (room.status === 'lobby') {
-        room.players.delete(playerId);
-        room.order = room.order.filter((id) => id !== playerId);
-        if (room.hostId === playerId && room.order.length > 0) room.hostId = room.order[0];
-        if (room.order.length === 0) rooms.delete(room.code);
-        else broadcast(room);
-      } else {
-        // En partida, salir = desconectarse (puede volver con su link)
-        me.connected = false;
-        me.socketId = null;
-        me.disconnectedAt = Date.now();
-        if (room.game) room.game = setConnected(room.game, playerId, false);
-        broadcast(room);
-      }
-      roomCode = null;
-      playerId = null;
-    });
-
-    socket.on('disconnect', () => {
-      const room = getRoom();
-      if (!room || !playerId) return;
-      const me = room.players.get(playerId);
-      if (!me || me.socketId !== socket.id) return;
-      me.connected = false;
-      me.socketId = null;
-      me.disconnectedAt = Date.now();
-      if (room.game) room.game = setConnected(room.game, playerId, false);
-      console.log(`[sala ${room.code}] ${me.name} se desconectó`);
-      broadcast(room);
+    const code = match[1].toUpperCase();
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      handleConnection(ws, code);
     });
   });
 
+  function handleConnection(socket: WebSocket, code: string): void {
+    const identity: SocketIdentity = { code, playerId: null };
+    const roomAtConnect = rooms.get(code);
+    if (!roomAtConnect || roomAtConnect.isExpired(Date.now())) {
+      if (roomAtConnect) {
+        rooms.delete(code);
+        socketsByRoom.delete(code);
+      }
+      send(socket, 'error', { error: 'Esa sala no existe. Revisa el código.' });
+      socket.close(4404);
+      return;
+    }
+
+    socket.on('message', (data) => {
+      let message: unknown;
+      try {
+        message = JSON.parse(data.toString());
+      } catch {
+        send(socket, 'error', { error: 'Mensaje inválido' });
+        return;
+      }
+      if (!isRecord(message) || typeof message.event !== 'string') {
+        send(socket, 'error', { error: 'Mensaje inválido' });
+        return;
+      }
+      const id = typeof message.id === 'number' ? message.id : undefined;
+      const event = message.event;
+      const payload = message.payload;
+      const fail = (error: string) => {
+        if (id !== undefined) sendAck(socket, id, { ok: false, error });
+        else send(socket, 'error', { error });
+      };
+
+      if (event === 'room:join') {
+        const room = rooms.get(code);
+        if (!room) return fail('Esa sala no existe. Revisa el código.');
+        const body = isRecord(payload) ? payload : {};
+        if (identity.playerId !== null) {
+          // Ya entró por este socket: solo se acepta repetir el join con
+          // su propio token (reintento si se perdió el ack).
+          const me = room.state.players.find((p) => p.id === identity.playerId);
+          if (!me || body.token !== me.token) return fail('Ya estás en una sala');
+        }
+        const result = room.join(body);
+        if (result.ok && result.ack) {
+          const playerId = String(result.ack.playerId);
+          identity.playerId = playerId;
+          let sockets = socketsByRoom.get(code);
+          if (!sockets) {
+            sockets = new Map();
+            socketsByRoom.set(code, sockets);
+          }
+          const previous = sockets.get(playerId);
+          sockets.set(playerId, socket);
+          if (previous && previous !== socket) previous.close();
+          const player = room.state.players.find((p) => p.id === playerId);
+          console.log(
+            `[sala ${code}] ${result.ack.reconnected ? 'se reconectó' : 'entró'} ${player?.name} (${room.state.players.length}/10)`,
+          );
+        }
+        deliver(room, socket, id, result);
+        return;
+      }
+
+      const known = [
+        'room:configure',
+        'game:start',
+        'game:rematch',
+        'room:backToLobby',
+        'game:action',
+        'host:kick',
+        'chat:send',
+        'room:leave',
+      ];
+      if (!known.includes(event)) return fail('Evento desconocido');
+
+      const room = rooms.get(code);
+      if (!room || identity.playerId === null) {
+        // Mismos mensajes que el servidor anterior sin sala/identidad.
+        if (event === 'game:rematch') return fail('No hay partida');
+        if (event === 'game:action') return fail('No hay partida en curso');
+        return fail('No estás en una sala');
+      }
+      const playerId = identity.playerId;
+
+      let result: RoomResult;
+      switch (event) {
+        case 'room:configure':
+          result = room.configure(playerId, payload);
+          break;
+        case 'game:start': {
+          result = room.start(playerId);
+          if (result.ok) {
+            console.log(`[sala ${code}] partida iniciada con ${room.state.order.length} jugadores`);
+          }
+          break;
+        }
+        case 'game:rematch': {
+          result = room.rematch(playerId);
+          if (result.ok) {
+            console.log(`[sala ${code}] revancha, ronda ${room.state.game?.roundNumber}`);
+          }
+          break;
+        }
+        case 'room:backToLobby':
+          result = room.backToLobby(playerId);
+          break;
+        case 'game:action':
+          result = room.action(playerId, payload);
+          break;
+        case 'host:kick': {
+          const targetId = isRecord(payload) ? payload.targetId : undefined;
+          result = room.kick(playerId, targetId);
+          if (result.ok) console.log(`[sala ${code}] jugador expulsado`);
+          break;
+        }
+        case 'chat:send':
+          result = room.chat(playerId, payload);
+          break;
+        case 'room:leave': {
+          result = room.leave(playerId);
+          if (result.ok) {
+            // Este socket ya no tiene identidad en la sala (puede volver
+            // a entrar con room:join si la sala sigue existiendo).
+            identity.playerId = null;
+            const sockets = socketsByRoom.get(code);
+            if (sockets?.get(playerId) === socket) sockets.delete(playerId);
+          }
+          break;
+        }
+        default:
+          return fail('Evento desconocido');
+      }
+      deliver(room, socket, id, result);
+    });
+
+    socket.on('close', () => {
+      const playerId = identity.playerId;
+      identity.playerId = null;
+      if (playerId === null) return;
+      const sockets = socketsByRoom.get(code);
+      // Si otro socket ya tomó esta identidad (reconexión), este cierre
+      // no desconecta al jugador.
+      if (sockets?.get(playerId) !== socket) return;
+      sockets.delete(playerId);
+      const room = rooms.get(code);
+      if (!room) return;
+      const player = room.state.players.find((p) => p.id === playerId);
+      const result = room.disconnect(playerId);
+      if (result.ok && result.broadcast) {
+        console.log(`[sala ${code}] ${player?.name} se desconectó`);
+        broadcastViews(room);
+      }
+    });
+
+    socket.on('error', () => {
+      // El cierre posterior hace la limpieza; nada que hacer aquí.
+    });
+  }
+
   return {
     http,
-    io,
     rooms,
     listen: (port: number) =>
       new Promise<number>((resolve) => {
@@ -488,7 +359,11 @@ export function createAppServer(): AppServer {
     close: () =>
       new Promise<void>((resolve) => {
         clearInterval(sweeper);
-        io.close(() => http.close(() => resolve()));
+        for (const client of wss.clients) client.terminate();
+        wss.close(() => {
+          http.close(() => resolve());
+          http.closeAllConnections();
+        });
       }),
   };
 }

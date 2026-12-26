@@ -1,1 +1,31 @@
-{"description":"Juego de cartas en línea familiar (nombre provisional: ¡Una!)","devDependencies":{"concurrently":"9.2.1","playwright-core":"1.57.0","socket.io-client":"4.8.4","typescript":"5.9.3"},"engines":{"node":">=22"},"name":"una-juego-familiar","private":true,"scripts":{"build":"npm run build -w @una/engine && npm run build -w @una/server && npm run build -w @una/client","dev":"npm run build -w @una/engine && concurrently -k \"npm run dev -w @una/server\" \"npm run dev -w @una/client\"","start":"npm run start -w @una/server","test":"npm run test -w @una/engine && npm run test -w @una/server","typecheck":"npm run build -w @una/engine && npm run typecheck -w @una/server && npm run typecheck -w @una/client"},"version":"1.0.0","workspaces":["packages/engine","packages/server","packages/client"]}
+{
+  "description": "Juego de cartas en línea familiar (nombre provisional: ¡Una!)",
+  "devDependencies": {
+    "concurrently": "9.2.1",
+    "playwright-core": "1.57.0",
+    "typescript": "5.9.3"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "name": "una-juego-familiar",
+  "private": true,
+  "scripts": {
+    "build": "npm run build -w @una/engine && npm run build -w @una/room && npm run build -w @una/server && npm run build -w @una/client",
+    "dev": "npm run build -w @una/engine && npm run build -w @una/room && concurrently -k \"npm run dev -w @una/server\" \"npm run dev -w @una/client\"",
+    "start": "npm run start -w @una/server",
+    "test": "npm run test -w @una/engine && npm run test -w @una/server",
+    "typecheck": "npm run build -w @una/engine && npm run typecheck -w @una/room && npm run build -w @una/room && npm run typecheck -w @una/server && npm run typecheck -w @una/client && npm run typecheck -w @una/cloudflare",
+    "build:cf": "npm run build -w @una/engine && npm run build -w @una/room && npm run build -w @una/client",
+    "dev:cf": "npm run build:cf && npm run dev -w @una/cloudflare",
+    "deploy": "npm run build:cf && npm run deploy -w @una/cloudflare"
+  },
+  "version": "1.0.0",
+  "workspaces": [
+    "packages/engine",
+    "packages/room",
+    "packages/server",
+    "packages/client",
+    "packages/cloudflare"
+  ]
+}

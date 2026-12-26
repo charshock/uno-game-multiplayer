@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { io, type Socket } from 'socket.io-client';
+import { UnaTransport } from './transport';
 import { motion, AnimatePresence } from 'motion/react';
-import type { Card, Color } from '@una/engine';
+import type { Card, CardKind, Color } from '@una/engine';
 import { GAME_NAME, GAME_TAGLINE } from './config';
-import type { ChatMessage, GameEventMsg, RoomView } from './types';
+import type { Announcement, ChatMessage, GameEventMsg, GameView, ModesConfig, PacksConfig, RoomView } from './types';
 
 const AVATARS = ['🦊', '🐼', '🦁', '🐸', '🦄', '🐙', '🦉', '🐯', '🦖', '🐰', '🤖', '👽'];
 const QUICK_EMOJIS = ['😂', '😱', '🔥', '👏', '😈', '🥳', '💀', '❤️', '🎉', '🙈'];
@@ -14,6 +14,28 @@ interface Session { code: string; playerId: string; token: string; name: string;
 interface Toast { id: number; text: string }
 interface FloatEmoji { id: number; emoji: string; left: number }
 
+/** Selector en pasos: objetivo → carta a entregar → color, o el farol mentiroso. */
+type PickerState =
+  | { mode: 'target'; card: Card; purpose: 'swapHands' | 'swapOne' | 'seven' }
+  | { mode: 'give'; card: Card; targetId: string }
+  | { mode: 'color'; card: Card; targetId?: string; giveCardId?: string }
+  | { mode: 'liarChoice'; card: Card; canPlayNormal: boolean }
+  | { mode: 'announce'; card: Card; announced: Announcement };
+
+interface LiarReveal { playerId: string; challengerId: string; card: Card; lied: boolean }
+
+const PACK_DEFS: { key: keyof PacksConfig; emoji: string; name: string; desc: string }[] = [
+  { key: 'stack', emoji: '🧱', name: '¡Apílalo!', desc: 'Cartas STACK que devuelven el castigo a quien te lo mandó ↩️' },
+  { key: 'swap', emoji: '🔀', name: '¡A intercambiar!', desc: 'Cambia una carta a ciegas o pasa todas las manos 🙌' },
+  { key: 'reverse', emoji: '↩️', name: 'Reversa loca', desc: 'Reversa que salta, que roba +2 y el temido ¡NO U! 🚫' },
+  { key: 'speed', emoji: '⚡', name: '¡Velocidad!', desc: 'Baja 2 o 3 cartas en cadena… o roba la diferencia 😬' },
+];
+
+const MODE_DEFS: { key: keyof ModesConfig; emoji: string; name: string; desc: string }[] = [
+  { key: 'liar', emoji: '🤫', name: 'Modo mentiroso', desc: 'Baja boca abajo anunciando lo que quieras… si te cachan, robas' },
+  { key: 'noMercy', emoji: '💀', name: 'Sin piedad', desc: 'Castigos +6/+10, el 7 intercambia manos, el 0 las pasa y con 25 cartas mueres' },
+];
+
 function cardSymbol(card: Card): string {
   switch (card.kind) {
     case 'number': return String(card.value);
@@ -23,6 +45,60 @@ function cardSymbol(card: Card): string {
     case 'wild': return '★';
     case 'wild4': return '+4';
     case 'swap': return '⇄';
+    case 'stack1': return '↩+1';
+    case 'stack2': return '↩+2';
+    case 'wildStack3': return '↩+3';
+    case 'wildStackNumber': return '↩#';
+    case 'swapOne': return '⇄1';
+    case 'passHands': return '🙌';
+    case 'reverseSkip': return '↺⊘';
+    case 'reverseDraw2': return '↺+2';
+    case 'wildNoU': return '🚫';
+    case 'wildPowerReverse': return '💥↺';
+    case 'speed2': return '⚡×2';
+    case 'speed3': return '⚡×3';
+    case 'draw6': return '+6';
+    case 'draw10': return '+10';
+  }
+}
+
+/** Etiqueta de texto de la carta (las de pack/modo llevan la suya). */
+function cardLabel(card: Card): string {
+  switch (card.kind) {
+    case 'stack1': return 'STACK +1';
+    case 'stack2': return 'STACK +2';
+    case 'wildStack3': return 'STACK +3';
+    case 'wildStackNumber': return 'STACK NÚM.';
+    case 'swapOne': return 'INTERCAMBIA 1';
+    case 'passHands': return 'PASA MANOS';
+    case 'reverseSkip': return 'REVERSA+SALTA';
+    case 'reverseDraw2': return 'REVERSA +2';
+    case 'wildNoU': return '¡NO U!';
+    case 'wildPowerReverse': return 'POWER REVERSA';
+    case 'speed2': return 'VELOCIDAD ×2';
+    case 'speed3': return 'VELOCIDAD ×3';
+    case 'draw6': return 'ROBA +6';
+    case 'draw10': return 'ROBA +10';
+    case 'swap': return 'INTERCAMBIO';
+    default: return card.color ? COLOR_NAMES[card.color] : 'COMODÍN';
+  }
+}
+
+/** De qué pack/modo es la carta: borde y brillo propios + insignia. */
+function cardPack(card: Card): { cls: string; badge: string } | null {
+  switch (card.kind) {
+    case 'stack1': case 'stack2': case 'wildStack3': case 'wildStackNumber':
+      return { cls: 'pack-stack', badge: '🧱' };
+    case 'swap': case 'swapOne': case 'passHands':
+      return { cls: 'pack-swap', badge: '🔀' };
+    case 'reverseSkip': case 'reverseDraw2': case 'wildNoU': case 'wildPowerReverse':
+      return { cls: 'pack-reverse', badge: '↩️' };
+    case 'speed2': case 'speed3':
+      return { cls: 'pack-speed', badge: '⚡' };
+    case 'draw6': case 'draw10':
+      return { cls: 'pack-nomercy', badge: '💀' };
+    default:
+      return null;
   }
 }
 
@@ -31,21 +107,100 @@ function GameCard({ card, size = '', className = '', style, onClick }: {
 }) {
   const colorClass = card.color ? `card-${card.color}` : 'card-wild';
   const symbol = cardSymbol(card);
+  const label = cardLabel(card);
+  const pack = cardPack(card);
+  const long = [...symbol].length > 2;
   return (
     <div
-      className={`game-card ${colorClass} ${size} ${className}`}
+      className={`game-card ${colorClass} ${pack?.cls ?? ''} ${size} ${className}`}
       style={style}
       onClick={onClick}
       role={onClick ? 'button' : undefined}
-      aria-label={card.color ? `${COLOR_NAMES[card.color]} ${symbol}` : `Comodín ${symbol}`}
+      aria-label={card.color ? `${COLOR_NAMES[card.color]} ${label}` : label}
     >
-      <span className="corner tl">{symbol}</span>
-      <span className="symbol">{symbol}</span>
-      <span className="corner br">{symbol}</span>
-      {card.color && <span className="color-tag">{COLOR_NAMES[card.color]}</span>}
-      {!card.color && <span className="color-tag">{card.kind === 'swap' ? 'INTERCAMBIO' : 'COMODÍN'}</span>}
+      <span className={`corner tl ${long ? 'long-corner' : ''}`}>{symbol}</span>
+      {pack && <span className="pack-badge" aria-hidden>{pack.badge}</span>}
+      <span className={`symbol ${long ? 'long' : ''}`}>{symbol}</span>
+      <span className={`corner br ${long ? 'long-corner' : ''}`}>{symbol}</span>
+      <span className={`color-tag ${label.length > 10 ? 'long-tag' : ''}`}>{label}</span>
     </div>
   );
+}
+
+/** Carta misteriosa boca abajo del modo mentiroso. */
+function MysteryCard({ size = 'big' }: { size?: string }) {
+  return (
+    <div className={`game-card card-mystery ${size}`} aria-label="Carta boca abajo">
+      <span className="corner tl">🤫</span>
+      <span className="symbol mystery-q">?</span>
+      <span className="corner br">🤫</span>
+      <span className="color-tag">¿SERÁ VERDAD?</span>
+    </div>
+  );
+}
+
+function announcedLabel(a: Announcement): string {
+  const color = a.color ? COLOR_NAMES[a.color] : null;
+  switch (a.kind) {
+    case 'number': return `${color ?? ''} ${a.value ?? '?'}`.trim();
+    case 'skip': return `${color ?? ''} SALTA ⊘`.trim();
+    case 'reverse': return `${color ?? ''} REVERSA ↺`.trim();
+    case 'draw2': return `${color ?? ''} +2`.trim();
+    case 'wild': return color ? `COMODÍN ★ ${color}` : 'COMODÍN ★';
+    case 'wild4': return color ? `COMODÍN +4 ${color}` : 'COMODÍN +4';
+    default: return `${color ?? ''} ${a.kind}`.trim();
+  }
+}
+
+/**
+ * Anuncio por defecto sensato: algo que encaja con la mesa (color vigente y
+ * lo que hay arriba), para que el farol no se note a leguas.
+ */
+function defaultAnnouncement(game: GameView): Announcement {
+  if (game.pendingDraw > 0) {
+    return game.pendingKind === 'wild4' || game.pendingDraw > 2
+      ? { color: game.currentColor, kind: 'wild4' }
+      : { color: game.currentColor, kind: 'draw2' };
+  }
+  const top = game.liarPending?.announced
+    ?? { color: game.topCard.color, kind: game.topCard.kind, value: game.topCard.value };
+  if (top.kind === 'number') return { color: game.currentColor, kind: 'number', value: top.value ?? 5 };
+  if (top.kind === 'skip' || top.kind === 'reverse' || top.kind === 'draw2') {
+    return { color: game.currentColor, kind: top.kind };
+  }
+  return { color: game.currentColor, kind: 'number', value: 5 };
+}
+
+/**
+ * ¿Se puede bajar normal (de cara)? legalCardIds ya dice qué tocar; en modo
+ * mentiroso incluye también el farol, así que aquí se distingue la bajada
+ * honesta por color/tipo/valor o por respuesta a un castigo.
+ */
+function isNormallyPlayable(card: Card, game: GameView): boolean {
+  if (game.phase === 'awaitingDrawPlay' && card.id !== game.drawnCardId) return false;
+  if (card.kind === 'wildNoU') return game.pendingDraw > 0; // solo ante castigo
+  if (game.pendingDraw > 0) {
+    switch (game.pendingKind) {
+      case 'wild4': return card.kind === 'wild4' || card.kind.startsWith('wildStack');
+      case 'draw6': return card.kind === 'draw6' || card.kind === 'draw10';
+      case 'draw10': return card.kind === 'draw10';
+      case 'stack':
+        return card.kind.startsWith('stack') || card.kind.startsWith('wildStack')
+          || card.kind === 'draw2' || card.kind === 'wild4';
+      case 'reverseDraw2':
+        return card.kind === 'reverseDraw2' || card.kind === 'draw2' || card.kind === 'wild4';
+      default: // draw2
+        return card.kind === 'draw2' || card.kind === 'wild4'
+          || card.kind.startsWith('stack') || card.kind.startsWith('wildStack')
+          || card.kind === 'reverseDraw2';
+    }
+  }
+  if (!card.color) return true; // comodines y cartas especiales sin color
+  if (card.color === game.currentColor) return true;
+  const topKind: CardKind = game.liarPending?.announced.kind ?? game.topCard.kind;
+  const topValue = game.liarPending?.announced.value ?? game.topCard.value;
+  if (card.kind === 'number' && topKind === 'number') return card.value === topValue;
+  return card.kind === topKind && card.kind !== 'number';
 }
 
 function Logo({ big = false }: { big?: boolean }) {
@@ -65,7 +220,8 @@ function Logo({ big = false }: { big?: boolean }) {
 // Soniditos con WebAudio, sin archivos
 function useSounds(enabled: boolean) {
   const ctxRef = useRef<AudioContext | null>(null);
-  return useCallback((kind: 'pop' | 'draw' | 'penalty' | 'uno' | 'win' | 'chat') => {
+  return useCallback((kind: 'pop' | 'draw' | 'penalty' | 'uno' | 'win' | 'chat'
+    | 'shh' | 'lie' | 'truth' | 'eliminated' | 'swap' | 'speed' | 'return') => {
     if (!enabled) return;
     try {
       ctxRef.current ??= new AudioContext();
@@ -74,13 +230,17 @@ function useSounds(enabled: boolean) {
       const notes: Record<string, number[]> = {
         pop: [520, 780], draw: [330], penalty: [220, 185, 147],
         uno: [659, 880, 1318], win: [523, 659, 784, 1046, 1318], chat: [880],
+        shh: [1568, 1175], lie: [740, 587, 466, 370], truth: [523, 659, 784],
+        eliminated: [392, 330, 262, 196], swap: [440, 660, 440],
+        speed: [784, 988, 1175, 1568], return: [988, 740, 1175],
       };
+      const step = kind === 'speed' ? 0.055 : 0.09;
       notes[kind].forEach((freq, i) => {
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
-        osc.type = kind === 'penalty' ? 'sawtooth' : 'triangle';
+        osc.type = kind === 'penalty' || kind === 'lie' || kind === 'eliminated' ? 'sawtooth' : 'triangle';
         osc.frequency.value = freq;
-        const t = ctx.currentTime + i * 0.09;
+        const t = ctx.currentTime + i * step;
         gain.gain.setValueAtTime(0.12, t);
         gain.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
         osc.connect(gain).connect(ctx.destination);
@@ -91,7 +251,7 @@ function useSounds(enabled: boolean) {
 }
 
 export default function App() {
-  const socketRef = useRef<Socket | null>(null);
+  const socketRef = useRef<UnaTransport | null>(null);
   const [view, setView] = useState<RoomView | null>(null);
   const [name, setName] = useState(() => localStorage.getItem('una-name') ?? '');
   const [avatar, setAvatar] = useState(() => localStorage.getItem('una-avatar') ?? AVATARS[0]);
@@ -106,8 +266,10 @@ export default function App() {
   const [chatText, setChatText] = useState('');
   const [unread, setUnread] = useState(0);
   const [soundOn, setSoundOn] = useState(true);
-  const [picker, setPicker] = useState<{ card: Card; targetId?: string } | null>(null);
+  const [picker, setPicker] = useState<PickerState | null>(null);
   const [unoBanner, setUnoBanner] = useState<string | null>(null);
+  const [liarReveal, setLiarReveal] = useState<LiarReveal | null>(null);
+  const liarRevealTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [flashKey, setFlashKey] = useState(0);
   const chatEndRef = useRef<HTMLDivElement>(null);
   const playSound = useSounds(soundOn);
@@ -131,7 +293,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const socket = io({ transports: ['websocket', 'polling'] });
+    const socket = new UnaTransport();
     socketRef.current = socket;
     socket.on('room:view', (v: RoomView) => setView(v));
     socket.on('chat:message', (msg: ChatMessage) => {
@@ -154,11 +316,56 @@ export default function App() {
           setTimeout(() => setUnoBanner(null), 1600);
         }
         if (ev.type === 'unoCaught') toast(`😱 ¡${playerName(ev.playerId)} cachó a ${playerName(ev.targetId)}! Roba 2`);
-        if (ev.type === 'handsSwapped') toast(`⇄ ¡${playerName(ev.playerId)} intercambió manos con ${playerName(ev.targetId)}!`);
+        if (ev.type === 'handsSwapped') {
+          playSoundRef.current('swap');
+          toast(`⇄ ¡${playerName(ev.playerId)} intercambió manos con ${playerName(ev.targetId)}!`);
+        }
         if (ev.type === 'skipped') toast(`⊘ ${playerName(ev.playerId)} pierde su turno`);
         if (ev.type === 'directionChanged') toast('↺ ¡Cambia la dirección!');
         if (ev.type === 'reshuffled') toast('🔀 Se acabó el mazo: rebarajando el descarte');
         if (ev.type === 'roundEnded') playSoundRef.current('win');
+        // Modo mentiroso 🤫
+        if (ev.type === 'liarPlayed') {
+          playSoundRef.current('shh');
+          spawnFloat('🤫');
+          toast(`🤫 ${playerName(ev.playerId)} bajó boca abajo… dice que es ${announcedLabel(ev.announced)}`);
+        }
+        if (ev.type === 'liarRevealed') {
+          playSoundRef.current(ev.lied ? 'lie' : 'truth');
+          spawnFloat(ev.lied ? '😱' : '😇');
+          setLiarReveal({ playerId: ev.playerId, challengerId: ev.challengerId, card: ev.card, lied: ev.lied });
+          if (liarRevealTimer.current) clearTimeout(liarRevealTimer.current);
+          liarRevealTimer.current = setTimeout(() => setLiarReveal(null), 3000);
+          toast(ev.lied
+            ? `😱 ¡MENTIRA! ${playerName(ev.playerId)} había bajado otra cosa`
+            : `😇 ¡Era verdad! ${playerName(ev.challengerId)} retó y perdió`);
+        }
+        // Sin piedad 💀
+        if (ev.type === 'playerEliminated') {
+          playSoundRef.current('eliminated');
+          spawnFloat('💀');
+          toast(`💀 ¡${playerName(ev.playerId)} llegó a 25 cartas y quedó eliminado!`);
+        }
+        // Packs
+        if (ev.type === 'handsPassed') {
+          playSoundRef.current('swap');
+          spawnFloat('🙌');
+          toast(`🙌 ¡Todas las manos pasan ${ev.direction === 1 ? 'a la derecha ➡️' : 'a la izquierda ⬅️'}!`);
+        }
+        if (ev.type === 'cardSwapped') {
+          playSoundRef.current('swap');
+          toast(`🔀 ${playerName(ev.playerId)} cambió una carta a ciegas con ${playerName(ev.targetId)}`);
+        }
+        if (ev.type === 'speedChain') {
+          playSoundRef.current('speed');
+          if (ev.remaining > 0) toast(`⚡ ¡Cadena de velocidad! A ${playerName(ev.playerId)} le faltan ${ev.remaining}`);
+          else toast(`⚡ ¡${playerName(ev.playerId)} completó la cadena!`);
+        }
+        if (ev.type === 'penaltyReturned') {
+          playSoundRef.current('return');
+          spawnFloat('↩️');
+          toast(`↩️ ¡${playerName(ev.playerId)} le devolvió el castigo a ${playerName(ev.targetId)}! +${ev.amount}`);
+        }
       }
     });
     socket.on('room:kicked', (payload: { error: string }) => {
@@ -170,20 +377,21 @@ export default function App() {
     socket.on('error', (payload: { error: string }) => toast(payload.error));
 
     // Reconexión automática si venimos de un link con sesión guardada
+    let cancelled = false;
     const raw = localStorage.getItem('una-session');
     const pathCode = location.pathname.match(/\/sala\/([A-Za-z0-9]+)/)?.[1]?.toUpperCase();
     if (raw && pathCode) {
       try {
         const session = JSON.parse(raw) as Session;
         if (session.code === pathCode) {
-          socket.emit('room:join', { code: pathCode, name: session.name, avatar: session.avatar, token: session.token },
-            (res: { ok: boolean; error?: string }) => {
-              if (!res.ok) toast(res.error ?? 'No se pudo volver a la sala');
+          void socket.emitAck('room:join', { code: pathCode, name: session.name, avatar: session.avatar, token: session.token })
+            .then((res) => {
+              if (!cancelled && !res.ok) toast(res.error ?? 'No se pudo volver a la sala');
             });
         }
       } catch { /* sesión corrupta, se ignora */ }
     }
-    return () => { socket.disconnect(); };
+    return () => { cancelled = true; socket.disconnect(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -200,9 +408,10 @@ export default function App() {
   }, [chatOpen, view?.chat.length]);
 
   const emitAck = useCallback((event: string, payload: unknown): Promise<{ ok: boolean; error?: string; code?: string; playerId?: string; token?: string }> => {
-    return new Promise((resolve) => {
-      socketRef.current?.emit(event, payload, resolve);
-    });
+    if (!socketRef.current) {
+      return Promise.resolve({ ok: false, error: 'Sin conexión con el servidor. Inténtalo otra vez.' });
+    }
+    return socketRef.current.emitAck(event, payload);
   }, []);
 
   async function enterRoom(mode: 'create' | 'join') {
@@ -231,22 +440,114 @@ export default function App() {
     return res.ok;
   }
 
-  function onCardTap(card: Card) {
-    const game = view?.game;
-    if (!game || !game.legalCardIds.includes(card.id)) return;
-    if (card.kind === 'wild' || card.kind === 'wild4' || card.kind === 'swap') {
-      setPicker({ card });
+  /** Solo el anfitrión en el lobby; mentiroso y Sin piedad se excluyen. */
+  async function configure(patch: { packs?: PacksConfig; modes?: ModesConfig }) {
+    const res = await emitAck('room:configure', patch);
+    if (!res.ok) toast(res.error ?? 'No se pudo cambiar la configuración');
+  }
+
+  function togglePack(key: keyof PacksConfig) {
+    if (!view || !isHost) return;
+    void configure({ packs: { ...view.config.packs, [key]: !view.config.packs[key] } });
+  }
+
+  function toggleMode(key: keyof ModesConfig) {
+    if (!view || !isHost) return;
+    const modes = view.config.modes ?? { liar: false, noMercy: false };
+    const next = !modes[key];
+    // Excluyentes: al encender uno se apaga el otro.
+    void configure({ modes: { liar: false, noMercy: false, [key]: next } });
+  }
+
+  /** Bajar de cara: abre el paso que la carta necesite (objetivo/entrega/color). */
+  function startPlay(card: Card) {
+    if (card.kind === 'swap') {
+      setPicker({ mode: 'target', card, purpose: 'swapHands' });
+    } else if (card.kind === 'swapOne') {
+      setPicker({ mode: 'target', card, purpose: 'swapOne' });
+    } else if (view?.config.modes?.noMercy && card.kind === 'number' && card.value === 7) {
+      setPicker({ mode: 'target', card, purpose: 'seven' });
+    } else if (!card.color) {
+      // Comodín, +4, STACK comodín, ¡NO U!, POWER REVERSA, +6/+10 sin color…
+      setPicker({ mode: 'color', card });
     } else {
       void act({ type: 'playCard', cardId: card.id });
     }
   }
 
+  function onCardTap(card: Card) {
+    const game = view?.game;
+    if (!game || view?.status !== 'playing' || !game.legalCardIds.includes(card.id)) return;
+    // Modo mentiroso: en tu turno cualquier carta puede ir boca abajo 🤫
+    // (en plena cadena de velocidad se baja de cara, sin faroles).
+    if (view.config.modes?.liar && myTurn && !(game.speedRemaining > 0)) {
+      setPicker({ mode: 'liarChoice', card, canPlayNormal: isNormallyPlayable(card, game) });
+      return;
+    }
+    startPlay(card);
+  }
+
+  async function pickTarget(targetId: string) {
+    if (!picker || picker.mode !== 'target') return;
+    const { card, purpose } = picker;
+    if (purpose === 'swapHands') {
+      setPicker({ mode: 'color', card, targetId });
+    } else if (purpose === 'swapOne') {
+      setPicker({ mode: 'give', card, targetId });
+    } else {
+      // El 7 de Sin piedad: directo, con objetivo.
+      const ok = await act({ type: 'playCard', cardId: card.id, targetId });
+      if (ok) setPicker(null);
+    }
+  }
+
+  async function pickGive(giveCard: Card) {
+    if (!picker || picker.mode !== 'give') return;
+    const { card, targetId } = picker;
+    if (!card.color) {
+      setPicker({ mode: 'color', card, targetId, giveCardId: giveCard.id });
+      return;
+    }
+    // La carta que tomas es a ciegas: índice al azar de su mano 🎲
+    const target = view?.players.find((p) => p.id === targetId);
+    const takeIndex = target && target.cardCount > 0
+      ? Math.floor(Math.random() * target.cardCount)
+      : 0;
+    const ok = await act({
+      type: 'playCard', cardId: card.id, targetId, giveCardId: giveCard.id, takeIndex,
+    });
+    if (ok) setPicker(null);
+  }
+
   async function pickColor(color: Color) {
-    if (!picker) return;
-    if (picker.card.kind === 'swap' && !picker.targetId) return;
+    if (!picker || picker.mode !== 'color') return;
+    const target = picker.targetId
+      ? view?.players.find((p) => p.id === picker.targetId)
+      : undefined;
     const ok = await act({
       type: 'playCard', cardId: picker.card.id, chosenColor: color,
       ...(picker.targetId ? { targetId: picker.targetId } : {}),
+      ...(picker.giveCardId ? {
+        giveCardId: picker.giveCardId,
+        takeIndex: target && target.cardCount > 0
+          ? Math.floor(Math.random() * target.cardCount)
+          : 0,
+      } : {}),
+    });
+    if (ok) setPicker(null);
+  }
+
+  async function playFaceDown() {
+    if (!picker || picker.mode !== 'announce') return;
+    const { card, announced } = picker;
+    const ok = await act({
+      type: 'playFaceDown',
+      cardId: card.id,
+      announced: {
+        color: announced.color,
+        kind: announced.kind,
+        ...(announced.kind === 'number' ? { value: announced.value ?? 0 } : {}),
+      },
     });
     if (ok) setPicker(null);
   }
@@ -277,6 +578,18 @@ export default function App() {
     const idx = view.players.findIndex((p) => p.id === view.youId);
     return [...view.players.slice(idx + 1), ...view.players.slice(0, idx)];
   }, [view]);
+
+  const packs: PacksConfig = view?.config.packs ?? { stack: false, swap: false, reverse: false, speed: false };
+  const modes: ModesConfig = view?.config.modes ?? { liar: false, noMercy: false };
+  const activeChips = [
+    ...PACK_DEFS.filter((d) => packs[d.key]).map((d) => ({ emoji: d.emoji, name: d.name, cls: `chip-${d.key}` })),
+    ...MODE_DEFS.filter((d) => modes[d.key]).map((d) => ({ emoji: d.emoji, name: d.name, cls: `chip-${d.key}` })),
+  ];
+  const speedRemaining = game?.speedRemaining ?? 0;
+  const liarPending = game?.liarPending ?? null;
+  const topFaceDown = game?.topCardFaceDown ?? false;
+  const canChallenge = view?.status === 'playing' && !!liarPending && liarPending.playerId !== view.youId;
+  const turnPlayerName = view?.players.find((p) => p.id === game?.turnPlayerId)?.name ?? '…';
 
   const confetti = useMemo(
     () => Array.from({ length: 70 }, (_, i) => ({
@@ -414,19 +727,60 @@ export default function App() {
           </div>
           <p className="mt-4 font-bold text-white/70">{view.players.length}/10 jugadores</p>
 
-          <div className="panel mt-5 px-5 py-4 w-full max-w-md">
-            <p className="font-black">🃏 Packs de cartas nuevas</p>
-            <div className="mt-2 grid grid-cols-2 gap-2 text-sm font-bold text-white/70">
-              {(['stack', 'swap', 'reverse', 'speed'] as const).map((pack) => (
-                <label key={pack} className="flex items-center gap-2 bg-white/5 rounded-xl px-3 py-2">
-                  <input type="checkbox" disabled checked={view.config.packs[pack]} className="accent-amber-400 w-4 h-4" />
-                  {pack === 'stack' ? 'Stack' : pack === 'swap' ? 'Swap' : pack === 'reverse' ? 'Reverse' : 'Speed'}
-                  <span className="ml-auto text-[10px] bg-amber-400/25 text-amber-200 rounded-full px-2 py-0.5">FASE 2</span>
-                </label>
+          <div className="panel mt-5 px-4 sm:px-5 py-4 w-full max-w-xl">
+            <div className="flex items-center gap-2 flex-wrap">
+              <p className="font-black text-lg">🃏 Packs de cartas nuevas</p>
+              <span className="ml-auto text-xs font-black text-white/60">
+                {isHost ? '👑 Tú decides, toca para encender' : '👑 Solo el anfitrión los cambia'}
+              </span>
+            </div>
+            <div className="mt-3 grid sm:grid-cols-2 gap-2">
+              {PACK_DEFS.map((d) => (
+                <button key={d.key} type="button" role="switch" aria-checked={packs[d.key]}
+                  disabled={!isHost}
+                  onClick={() => togglePack(d.key)}
+                  className={`config-option ${packs[d.key] ? 'on' : ''} ${isHost ? '' : 'locked'}`}>
+                  <span className="text-3xl flex-none" aria-hidden>{d.emoji}</span>
+                  <span className="text-left min-w-0">
+                    <span className="block font-black leading-tight">{d.name}</span>
+                    <span className="block text-xs font-semibold text-white/65 leading-snug">{d.desc}</span>
+                  </span>
+                  <span className={`switch ${packs[d.key] ? 'on' : ''}`} aria-hidden><span className="knob" /></span>
+                </button>
               ))}
             </div>
-            <p className="text-xs text-white/55 mt-2 font-semibold">
-              Hoy: clásico completo con apilar +2 y +4, como en casa. 🏠
+
+            <p className="font-black text-lg mt-5">🎭 Modos de juego</p>
+            <p className="text-xs font-bold text-white/60">
+              Mentiroso o Sin piedad: uno u otro, ¡los dos a la vez no se puede! 🚫
+            </p>
+            <div className="mt-2 grid sm:grid-cols-2 gap-2">
+              {MODE_DEFS.map((d) => {
+                const otherOn = d.key === 'liar' ? modes.noMercy : modes.liar;
+                return (
+                  <button key={d.key} type="button" role="switch" aria-checked={modes[d.key]}
+                    disabled={!isHost}
+                    onClick={() => toggleMode(d.key)}
+                    className={`config-option ${modes[d.key] ? 'on' : ''} ${otherOn ? 'exclusive-off' : ''} ${isHost ? '' : 'locked'}`}>
+                    <span className="text-3xl flex-none" aria-hidden>{d.emoji}</span>
+                    <span className="text-left min-w-0">
+                      <span className="block font-black leading-tight">{d.name}</span>
+                      <span className="block text-xs font-semibold text-white/65 leading-snug">{d.desc}</span>
+                      {otherOn && (
+                        <span className="inline-block mt-1 text-[10px] font-black bg-white/15 rounded-full px-2 py-0.5">
+                          {isHost ? 'Toca para cambiar a este' : 'Apagado por el otro modo'}
+                        </span>
+                      )}
+                    </span>
+                    <span className={`switch ${modes[d.key] ? 'on' : ''}`} aria-hidden><span className="knob" /></span>
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-xs text-white/55 mt-3 font-semibold text-center">
+              {activeChips.length === 0
+                ? '🏠 Clásico de siempre: apilar +2 y +4, como en casa.'
+                : `🎉 Esta partida va con: ${activeChips.map((c) => `${c.emoji} ${c.name}`).join(' · ')}`}
             </p>
           </div>
 
@@ -442,15 +796,33 @@ export default function App() {
         </main>
       ) : game && (
         <main className="relative z-10 flex-1 flex flex-col px-2 sm:px-4 pb-3 max-w-6xl w-full mx-auto">
+          {/* Packs y modos activos */}
+          <div className="flex gap-1.5 overflow-x-auto no-scrollbar pt-1 px-1 justify-start sm:justify-center">
+            {activeChips.length === 0 ? (
+              <span className="config-chip chip-classic">🃏 Clásico</span>
+            ) : activeChips.map((c) => (
+              <span key={c.name} className={`config-chip ${c.cls}`}>{c.emoji} {c.name}</span>
+            ))}
+            <span className="config-chip chip-classic">Ronda {game.roundNumber} · {game.direction === 1 ? '➡️' : '⬅️'}</span>
+          </div>
           {/* Rivales */}
           <div className="flex gap-2 overflow-x-auto no-scrollbar py-2 px-1 justify-start sm:justify-center">
             {opponents.map((p) => (
-              <div key={p.id} className={`player-chip ${game.turnPlayerId === p.id ? 'turn' : ''} ${p.connected ? '' : 'offline'}`}>
-                <span className="player-avatar">{p.avatar}</span>
-                <span className="font-black text-sm max-w-[84px] truncate">{p.name}</span>
-                <span className="card-count">🃏 {p.cardCount}</span>
+              <div key={p.id} className={`player-chip ${game.turnPlayerId === p.id && !p.eliminated ? 'turn' : ''} ${p.connected ? '' : 'offline'} ${p.eliminated ? 'eliminated' : ''} ${modes.noMercy && !p.eliminated && p.cardCount >= 20 ? 'danger' : ''}`}>
+                <span className="player-avatar">{p.eliminated ? '💀' : p.avatar}</span>
+                <span className={`font-black text-sm max-w-[84px] truncate ${p.eliminated ? 'line-through' : ''}`}>{p.name}</span>
+                {p.eliminated ? (
+                  <span className="card-count !bg-red-950 !border-red-400">💀 eliminado</span>
+                ) : (
+                  <span className={`card-count ${modes.noMercy && p.cardCount >= 20 ? 'danger-count' : ''}`}>🃏 {p.cardCount}</span>
+                )}
+                {modes.noMercy && !p.eliminated && p.cardCount >= 20 && (
+                  <span className="text-[11px] font-black text-red-300 animate-pulse">
+                    ⚠️ ¡a {Math.max(25 - p.cardCount, 0)} de morir!
+                  </span>
+                )}
                 <span className="text-[11px] font-bold text-amber-200">{p.score} pts</span>
-                {!p.connected && <span className="text-[11px] font-bold">💤 desconectado</span>}
+                {!p.connected && !p.eliminated && <span className="text-[11px] font-bold">💤 desconectado</span>}
                 {game.unoWindow?.playerId === p.id && (
                   <span className="absolute -top-2 -right-1 bg-red-500 border-2 border-white rounded-full px-2 py-0.5 text-xs font-black rotate-6 animate-bounce">
                     {game.unoWindow.called ? '¡UNA!' : '¿UNA?'}
@@ -479,41 +851,71 @@ export default function App() {
                 disabled={!game.canDraw}
                 onClick={() => void act({ type: 'drawCard' })}
                 aria-label="Robar carta"
-                title={game.pendingDraw > 0 ? `Robar ${game.pendingDraw}` : 'Robar una carta'}
+                title={speedRemaining > 0
+                  ? `Robar la diferencia: ${speedRemaining}`
+                  : game.pendingDraw > 0 ? `Robar ${game.pendingDraw}` : 'Robar una carta'}
               >
-                <div className={`game-card card-back big ${game.canDraw ? 'ring-4 ring-amber-300 animate-pulse' : ''} group-hover:-translate-y-1.5 transition-transform`}>
-                  <span className="symbol">1</span>
+                <div className={`game-card card-back big ${game.canDraw ? 'ring-4 ring-amber-300 animate-pulse' : ''} ${speedRemaining > 0 && myTurn ? 'speed-draw' : ''} group-hover:-translate-y-1.5 transition-transform`}>
+                  <span className="symbol">{speedRemaining > 0 && myTurn ? '⚡' : '1'}</span>
                 </div>
                 <span className="absolute -bottom-2 left-1/2 -translate-x-1/2 bg-black/70 border border-white/40 rounded-full px-2.5 py-0.5 text-xs font-black whitespace-nowrap">
-                  {game.drawPileCount} en el mazo
+                  {speedRemaining > 0 && myTurn
+                    ? `⚡ roba ${speedRemaining} y sal de la cadena`
+                    : `${game.drawPileCount} en el mazo`}
                 </span>
               </button>
 
               <div className="relative">
-                <div key={game.topCard.id} className="card-slam">
-                  <GameCard card={game.topCard} size="big" />
+                <div key={`${game.topCard.id}-${topFaceDown ? 'down' : 'up'}-${liarPending?.playerId ?? ''}`} className="card-slam">
+                  {topFaceDown ? <MysteryCard size="big" /> : <GameCard card={game.topCard} size="big" />}
                 </div>
-                <span className="absolute -bottom-2 left-1/2 -translate-x-1/2 rounded-full px-3 py-0.5 text-xs font-black border-2 border-white whitespace-nowrap"
-                  style={{ background: COLOR_HEX[game.currentColor] }}>
-                  {COLOR_NAMES[game.currentColor]}
-                </span>
+                {topFaceDown && liarPending ? (
+                  <span className="announced-pill"
+                    style={liarPending.announced.color
+                      ? { background: COLOR_HEX[liarPending.announced.color] }
+                      : undefined}>
+                    🤫 Dice que es {announcedLabel(liarPending.announced)}
+                  </span>
+                ) : (
+                  <span className="absolute -bottom-2 left-1/2 -translate-x-1/2 rounded-full px-3 py-0.5 text-xs font-black border-2 border-white whitespace-nowrap"
+                    style={{ background: COLOR_HEX[game.currentColor] }}>
+                    {COLOR_NAMES[game.currentColor]}
+                  </span>
+                )}
               </div>
             </div>
 
-            <div className="h-12 flex items-center">
-              {game.pendingDraw > 0 && view.status === 'playing' ? (
+            <div className="min-h-12 flex flex-col items-center justify-center gap-2 pt-2">
+              {game.pendingDraw > 0 && view.status === 'playing' && (
                 <div className="pending-badge" style={{ transform: `scale(${1 + Math.min(game.pendingDraw, 16) * 0.02})` }}>
                   💥 Castigo acumulado: +{game.pendingDraw}
                 </div>
-              ) : (
-                <p className="font-black text-lg drop-shadow">
+              )}
+              {speedRemaining > 0 && view.status === 'playing' && (
+                <div className="speed-badge">
+                  {myTurn
+                    ? `⚡ ¡Cadena de velocidad! Te faltan ${speedRemaining} carta${speedRemaining === 1 ? '' : 's'}… o toca el mazo y roba la diferencia`
+                    : `⚡ ${turnPlayerName} está en cadena: le faltan ${speedRemaining} carta${speedRemaining === 1 ? '' : 's'}`}
+                </div>
+              )}
+              {liarPending && view.status === 'playing' && (
+                <p className="font-black text-base sm:text-lg drop-shadow text-center">
+                  {liarPending.playerId === view.youId
+                    ? '🤫 Tu farol está en la mesa… que nadie rete 🙈'
+                    : `🤫 ${playerName(liarPending.playerId)} dice que bajó ${announcedLabel(liarPending.announced)}… ¿le crees?`}
+                </p>
+              )}
+              {game.pendingDraw === 0 && speedRemaining === 0 && !liarPending && (
+                <p className="font-black text-lg drop-shadow text-center">
                   {view.status === 'roundEnd'
                     ? '🏁 Ronda terminada'
-                    : myTurn
-                      ? game.phase === 'awaitingDrawPlay'
-                        ? '👆 Baja la que robaste o pasa'
-                        : '⭐ ¡Es tu turno!'
-                      : `Turno de ${view.players.find((p) => p.id === game.turnPlayerId)?.name ?? '…'}`}
+                    : me?.eliminated
+                      ? '💀 Quedaste eliminado… a echar porras'
+                      : myTurn
+                        ? game.phase === 'awaitingDrawPlay'
+                          ? '👆 Baja la que robaste o pasa'
+                          : '⭐ ¡Es tu turno!'
+                        : `Turno de ${turnPlayerName}`}
                 </p>
               )}
             </div>
@@ -521,6 +923,11 @@ export default function App() {
 
           {/* Acciones rápidas */}
           <div className="flex flex-wrap items-center justify-center gap-3 mt-3 min-h-[58px]">
+            {canChallenge && liarPending && (
+              <button className="liar-btn" onClick={() => void act({ type: 'challengeLiar' })}>
+                🤥 ¡MENTIRA, {playerName(liarPending.playerId)}!
+              </button>
+            )}
             {unoTarget && (
               <button className="uno-btn !text-lg" onClick={() => void act({ type: 'catchUno', targetId: unoTarget })}>
                 😱 ¡Te caché, {view.players.find((p) => p.id === unoTarget)?.name}!
@@ -534,12 +941,30 @@ export default function App() {
             {myTurn && game.canPass && (
               <button className="btn-ghost" onClick={() => void act({ type: 'passAfterDraw' })}>Pasar ⏭️</button>
             )}
-            {myTurn && game.canDraw && game.pendingDraw === 0 && (
-              <span className="font-bold text-white/75">Toca una carta brillante o roba del mazo 👆</span>
+            {myTurn && speedRemaining > 0 && (
+              <span className="font-bold text-amber-200">
+                ⚡ Baja {speedRemaining} carta{speedRemaining === 1 ? '' : 's'} más en cadena, rapidito
+              </span>
+            )}
+            {myTurn && speedRemaining === 0 && game.canDraw && game.pendingDraw === 0 && (
+              <span className="font-bold text-white/75">
+                {modes.liar
+                  ? '🤫 Toca cualquier carta: bájala normal o boca abajo anunciando lo que quieras'
+                  : 'Toca una carta brillante o roba del mazo 👆'}
+              </span>
             )}
             {myTurn && game.pendingDraw > 0 && (
               <span className="font-bold text-white/85">
-                Apila un {game.pendingKind === 'wild4' ? '+4' : '+2 o +4'}… o roba {game.pendingDraw} 😬
+                {game.pendingKind === 'stack'
+                  ? '🧱 Devuélvelo con una carta STACK o apila más…'
+                  : game.pendingKind === 'draw10'
+                    ? '💀 Solo un +10 te salva…'
+                    : game.pendingKind === 'draw6'
+                      ? '💀 Apila un +6 o un +10…'
+                      : game.pendingKind === 'reverseDraw2'
+                        ? '↩️ Apila una REVERSA +2, un +2 o un +4…'
+                        : `Apila un ${game.pendingKind === 'wild4' ? '+4' : '+2 o +4'}…`}
+                {' '}o roba {game.pendingDraw} 😬
               </span>
             )}
           </div>
@@ -547,11 +972,19 @@ export default function App() {
           </div>
           {/* Mi mano */}
           <div className="mt-auto">
-            <div className="flex items-center justify-center gap-2 font-black">
-              <span className="player-avatar !w-10 !h-10 !text-xl">{me?.avatar}</span>
-              <span>{me?.name} (tú)</span>
-              <span className="card-count">🃏 {game.yourHand.length}</span>
+            <div className="flex items-center justify-center gap-2 font-black flex-wrap">
+              <span className="player-avatar !w-10 !h-10 !text-xl">{me?.eliminated ? '💀' : me?.avatar}</span>
+              <span className={me?.eliminated ? 'line-through' : ''}>{me?.name} (tú)</span>
+              <span className={`card-count ${modes.noMercy && !me?.eliminated && game.yourHand.length >= 20 ? 'danger-count' : ''}`}>
+                🃏 {game.yourHand.length}
+              </span>
               <span className="text-amber-200 text-sm">{me?.score} pts</span>
+              {me?.eliminated && <span className="text-red-300 text-sm">💀 eliminado de esta ronda</span>}
+              {modes.noMercy && !me?.eliminated && game.yourHand.length >= 20 && (
+                <span className="text-red-300 text-sm animate-pulse">
+                  ⚠️ ¡Con 25 cartas mueres! Te faltan {Math.max(25 - game.yourHand.length, 0)}
+                </span>
+              )}
             </div>
             <div className="flex overflow-x-auto no-scrollbar px-6 pt-7 pb-2 justify-start sm:justify-center">
               <AnimatePresence initial={false}>
@@ -587,6 +1020,32 @@ export default function App() {
         )}
       </AnimatePresence>
 
+      {/* Revelación del mentiroso 🤫 */}
+      <AnimatePresence>
+        {liarReveal && (
+          <motion.div className="fixed inset-0 z-40 grid place-items-center pointer-events-none px-4"
+            initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+            <motion.div className={`liar-reveal ${liarReveal.lied ? 'lied' : 'truth'}`}
+              initial={{ scale: 0.5, rotate: -8, y: 40 }} animate={{ scale: 1, rotate: -2, y: 0 }}
+              transition={{ type: 'spring', stiffness: 300, damping: 17 }}>
+              <div className="text-4xl sm:text-5xl font-black drop-shadow">
+                {liarReveal.lied ? '😱 ¡ERA MENTIRA!' : '😇 ¡ERA VERDAD!'}
+              </div>
+              <div className="mt-3 flex items-center justify-center gap-4">
+                <div className="card-slam">
+                  <GameCard card={liarReveal.card} size="small" />
+                </div>
+                <p className="font-black text-left max-w-[220px]">
+                  {liarReveal.lied
+                    ? `${playerName(liarReveal.challengerId)} cachó a ${playerName(liarReveal.playerId)} 🤥`
+                    : `${playerName(liarReveal.playerId)} decía la verdad; ${playerName(liarReveal.challengerId)} paga el reto 😬`}
+                </p>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* Emojis flotantes */}
       <div className="fixed inset-x-0 bottom-24 z-40 pointer-events-none">
         {floats.map((f) => (
@@ -618,8 +1077,8 @@ export default function App() {
                 {[...view.players].sort((a, b) => b.score - a.score).map((p, i) => (
                   <div key={p.id} className={`flex items-center gap-2 rounded-2xl px-3 py-2 font-black ${p.id === winner?.id ? 'bg-amber-400/25 border border-amber-300' : 'bg-white/5'}`}>
                     <span>{['🥇', '🥈', '🥉'][i] ?? `${i + 1}.`}</span>
-                    <span>{p.avatar}</span>
-                    <span className="truncate">{p.name}{p.id === view.youId ? ' (tú)' : ''}</span>
+                    <span>{p.eliminated ? '💀' : p.avatar}</span>
+                    <span className="truncate">{p.name}{p.id === view.youId ? ' (tú)' : ''}{p.eliminated ? ' · eliminado' : ''}</span>
                     <span className="ml-auto">{p.score} pts</span>
                   </div>
                 ))}
@@ -643,32 +1102,77 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      {/* Selector de color / intercambio */}
+      {/* Selector en pasos: objetivo / entrega / color / farol mentiroso */}
       <AnimatePresence>
         {picker && (
-          <motion.div className="fixed inset-0 z-50 grid place-items-center bg-black/60 px-4"
+          <motion.div className="fixed inset-0 z-50 grid place-items-center bg-black/60 px-4 py-4"
             initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
             onClick={() => setPicker(null)}>
-            <motion.div className="panel p-6 w-full max-w-sm" onClick={(e) => e.stopPropagation()}
+            <motion.div className="panel p-5 sm:p-6 w-full max-w-md max-h-[92dvh] overflow-y-auto no-scrollbar"
+              onClick={(e) => e.stopPropagation()}
               initial={{ scale: 0.7, rotate: -3 }} animate={{ scale: 1, rotate: 0 }}
               transition={{ type: 'spring', stiffness: 320, damping: 20 }}>
-              {picker.card.kind === 'swap' && !picker.targetId ? (
+              {picker.mode === 'target' && (
                 <>
-                  <h3 className="text-2xl font-black text-center">⇄ ¿Con quién intercambias manos?</h3>
+                  <h3 className="text-2xl font-black text-center">
+                    {picker.purpose === 'swapHands' && '⇄ ¿Con quién intercambias manos?'}
+                    {picker.purpose === 'swapOne' && '🔀 ¿A quién le cambias una carta?'}
+                    {picker.purpose === 'seven' && '7️⃣ ¿Con quién intercambias manos?'}
+                  </h3>
+                  <p className="text-center font-semibold text-white/70 mt-1">
+                    {picker.purpose === 'swapOne'
+                      ? 'Entregas una carta tuya y tomas una suya a ciegas 🎲'
+                      : picker.purpose === 'seven'
+                        ? '💀 Regla Sin piedad: el 7 cambia tu mano por la suya'
+                        : 'Toda tu mano por toda la suya, ¡sin mirar! 🙈'}
+                  </p>
                   <div className="mt-4 space-y-2">
-                    {opponents.map((p) => (
+                    {opponents.filter((p) => !p.eliminated).map((p) => (
                       <button key={p.id} className="btn-ghost w-full flex items-center gap-3 !rounded-2xl"
-                        onClick={() => setPicker({ ...picker, targetId: p.id })}>
+                        onClick={() => void pickTarget(p.id)}>
                         <span className="text-2xl">{p.avatar}</span>
-                        <span className="font-black">{p.name}</span>
-                        <span className="ml-auto card-count">🃏 {p.cardCount}</span>
+                        <span className="font-black truncate">{p.name}</span>
+                        <span className={`ml-auto card-count ${modes.noMercy && p.cardCount >= 20 ? 'danger-count' : ''}`}>
+                          🃏 {p.cardCount}
+                        </span>
                       </button>
                     ))}
                   </div>
                 </>
-              ) : (
+              )}
+
+              {picker.mode === 'give' && (
                 <>
+                  <h3 className="text-2xl font-black text-center">
+                    🎁 ¿Qué carta le entregas a {playerName(picker.targetId)}?
+                  </h3>
+                  <p className="text-center font-semibold text-white/70 mt-1">
+                    A cambio tomas una de su mano a ciegas 🎲 ¡Que sea buena!
+                  </p>
+                  <div className="mt-4 flex flex-wrap justify-center gap-2">
+                    {(game?.yourHand ?? []).filter((c) => c.id !== picker.card.id).map((c) => (
+                      <button key={c.id} type="button" className="give-card"
+                        aria-label={`Entregar ${cardLabel(c)}`}
+                        onClick={() => void pickGive(c)}>
+                        <GameCard card={c} size="small" />
+                      </button>
+                    ))}
+                    {(game?.yourHand ?? []).length <= 1 && (
+                      <p className="font-bold text-white/75 text-center">
+                        Es tu última carta… ¡bájala y gana! 🏆
+                      </p>
+                    )}
+                  </div>
+                </>
+              )}
+
+              {picker.mode === 'color' && (
+                <>
+                  <div className="flex justify-center mb-2">
+                    <GameCard card={picker.card} size="small" />
+                  </div>
                   <h3 className="text-2xl font-black text-center">🎨 Elige el color</h3>
+                  <p className="text-center font-semibold text-white/70">{cardLabel(picker.card)}</p>
                   <div className="mt-4 grid grid-cols-2 gap-3">
                     {(['red', 'yellow', 'green', 'blue'] as Color[]).map((c) => (
                       <button key={c} className="color-choice" style={{ background: COLOR_HEX[c] }}
@@ -679,6 +1183,132 @@ export default function App() {
                   </div>
                 </>
               )}
+
+              {picker.mode === 'liarChoice' && (
+                <>
+                  <div className="flex justify-center mb-2">
+                    <GameCard card={picker.card} />
+                  </div>
+                  <h3 className="text-2xl font-black text-center">🤫 ¿Cómo la bajas?</h3>
+                  <div className="mt-4 space-y-2.5">
+                    <button className="btn-gold w-full text-lg" disabled={!picker.canPlayNormal}
+                      onClick={() => startPlay(picker.card)}>
+                      ⬆️ Bajar normal, de cara
+                    </button>
+                    {!picker.canPlayNormal && (
+                      <p className="text-center text-sm font-bold text-white/65">
+                        De cara no encaja con la mesa… pero boca abajo, ¿quién sabe? 😏
+                      </p>
+                    )}
+                    <button className="liar-btn w-full"
+                      onClick={() => game && setPicker({
+                        mode: 'announce', card: picker.card, announced: defaultAnnouncement(game),
+                      })}>
+                      🤫 Boca abajo, anunciando…
+                    </button>
+                    <p className="text-center text-sm font-semibold text-white/65">
+                      Anuncias qué es (sea verdad o no). Si alguien grita ¡MENTIRA! y acertó, robas tú.
+                    </p>
+                  </div>
+                </>
+              )}
+
+              {picker.mode === 'announce' && (
+                <>
+                  <div className="flex items-center justify-center gap-4">
+                    <MysteryCard size="small" />
+                    <div className="text-left">
+                      <h3 className="text-2xl font-black">🤫 Vas a decir:</h3>
+                      <p className="announced-preview"
+                        style={picker.announced.color
+                          ? { background: COLOR_HEX[picker.announced.color] }
+                          : undefined}>
+                        {announcedLabel(picker.announced)}
+                      </p>
+                    </div>
+                  </div>
+
+                  <p className="font-black mt-5 mb-2">¿Qué anuncias que es?</p>
+                  <div className="grid grid-cols-3 gap-2">
+                    {([
+                      { kind: 'number', label: 'Número #' },
+                      { kind: 'skip', label: 'Salta ⊘' },
+                      { kind: 'reverse', label: 'Reversa ↺' },
+                      { kind: 'draw2', label: 'Roba +2' },
+                      { kind: 'wild', label: 'Comodín ★' },
+                      { kind: 'wild4', label: 'Comodín +4' },
+                    ] as { kind: CardKind; label: string }[]).map((opt) => (
+                      <button key={opt.kind} type="button"
+                        className={`announce-option ${picker.announced.kind === opt.kind ? 'selected' : ''}`}
+                        onClick={() => setPicker({
+                          ...picker,
+                          announced: {
+                            kind: opt.kind,
+                            color: picker.announced.color ?? game?.currentColor ?? 'red',
+                            value: opt.kind === 'number' ? picker.announced.value ?? 5 : undefined,
+                          },
+                        })}>
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {(
+                    <>
+                      <p className="font-black mt-4 mb-2">
+                        {picker.announced.kind === 'wild' || picker.announced.kind === 'wild4'
+                          ? '🎨 ¿Qué color queda?'
+                          : '¿De qué color?'}
+                      </p>
+                      <div className="grid grid-cols-4 gap-2">
+                        {(['red', 'yellow', 'green', 'blue'] as Color[]).map((c) => (
+                          <button key={c} type="button"
+                            className={`announce-color ${picker.announced.color === c ? 'selected' : ''}`}
+                            style={{ background: COLOR_HEX[c] }}
+                            onClick={() => setPicker({
+                              ...picker, announced: { ...picker.announced, color: c },
+                            })}>
+                            {COLOR_NAMES[c]}
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  )}
+
+                  {picker.announced.kind === 'number' && (
+                    <>
+                      <p className="font-black mt-4 mb-2">¿Qué número?</p>
+                      <div className="grid grid-cols-5 gap-2">
+                        {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((v) => (
+                          <button key={v} type="button"
+                            className={`announce-option !text-xl ${picker.announced.value === v ? 'selected' : ''}`}
+                            onClick={() => setPicker({
+                              ...picker, announced: { ...picker.announced, value: v },
+                            })}>
+                            {v}
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  )}
+
+                  <p className="text-center text-xs font-semibold text-white/60 mt-4">
+                    El anuncio tiene que encajar con la mesa: color vigente, mismo tipo o número
+                    que la de arriba, o comodín. 🤫
+                  </p>
+                  <button className="liar-btn w-full mt-3" onClick={() => void playFaceDown()}>
+                    🤫 Bajar boca abajo: «es {announcedLabel(picker.announced)}»
+                  </button>
+                  <button className="btn-ghost w-full mt-2.5"
+                    onClick={() => game && setPicker({
+                      mode: 'liarChoice', card: picker.card,
+                      canPlayNormal: isNormallyPlayable(picker.card, game),
+                    })}>
+                    ← Mejor de otra forma
+                  </button>
+                </>
+              )}
+
               <button className="btn-ghost w-full mt-4" onClick={() => setPicker(null)}>Cancelar</button>
             </motion.div>
           </motion.div>

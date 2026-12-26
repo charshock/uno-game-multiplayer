@@ -311,3 +311,203 @@ body {
     transition-duration: .01ms !important;
   }
 }
+
+/* ---------- Configuración de sala: packs y modos ---------- */
+.config-option {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  background: rgba(255,255,255,.05); border: 2px solid rgba(255,255,255,.14);
+  border-radius: 20px; padding: 10px 12px; color: #fff; text-align: left;
+  transition: all .18s ease;
+}
+.config-option:hover:not(:disabled) { background: rgba(255,255,255,.12); transform: translateY(-1px); }
+.config-option:active:not(:disabled) { transform: scale(.98); }
+.config-option.on {
+  border-color: var(--gold); background: rgba(255,211,42,.16);
+  box-shadow: 0 0 0 2px rgba(255,211,42,.35), 0 10px 26px rgba(255,167,81,.25);
+}
+.config-option.exclusive-off { opacity: .62; border-style: dashed; }
+.config-option.locked { cursor: default; }
+.switch {
+  margin-left: auto; flex: none; width: 52px; height: 30px; border-radius: 999px;
+  background: rgba(255,255,255,.18); border: 2px solid rgba(255,255,255,.3);
+  position: relative; transition: background .2s ease;
+}
+.switch .knob {
+  position: absolute; top: 2px; left: 2px; width: 22px; height: 22px; border-radius: 999px;
+  background: #fff; box-shadow: 0 3px 8px rgba(0,0,0,.45);
+  transition: transform .22s cubic-bezier(.34,1.56,.64,1);
+}
+.switch.on { background: linear-gradient(180deg, #7bed9f, #079992); border-color: #b8ffd2; }
+.switch.on .knob { transform: translateX(22px); }
+
+/* Chips de packs/modos activos en la mesa */
+.config-chip {
+  flex: none; font-size: .72rem; font-weight: 900; letter-spacing: .02em;
+  border-radius: 999px; padding: 3px 10px; border: 1.5px solid rgba(255,255,255,.35);
+  background: rgba(0,0,0,.4); white-space: nowrap;
+}
+.chip-stack { border-color: #ffd32a; color: #ffe89a; }
+.chip-swap { border-color: #e056fd; color: #f3b8ff; }
+.chip-reverse { border-color: #00d2ff; color: #a8ecff; }
+.chip-speed { border-color: #ffa502; color: #ffd08a; }
+.chip-liar { border-color: #a55eea; color: #ddc2ff; }
+.chip-noMercy { border-color: #ff4757; color: #ffb3ba; }
+.chip-classic { color: rgba(255,255,255,.75); }
+
+/* ---------- Cartas de pack/modo: borde, brillo e insignia propios ---------- */
+.game-card.pack-stack { border-color: #ffd32a; box-shadow: 0 10px 22px rgba(0,0,0,.5), 0 0 18px rgba(255,211,42,.75); }
+.game-card.pack-swap { border-color: #e056fd; box-shadow: 0 10px 22px rgba(0,0,0,.5), 0 0 18px rgba(224,86,253,.7); }
+.game-card.pack-reverse { border-color: #00d2ff; box-shadow: 0 10px 22px rgba(0,0,0,.5), 0 0 18px rgba(0,210,255,.7); }
+.game-card.pack-speed {
+  border-color: #ffa502;
+  box-shadow: 0 10px 22px rgba(0,0,0,.5), 0 0 20px rgba(255,165,2,.85);
+  animation: speedGlow .7s ease-in-out infinite alternate;
+}
+@keyframes speedGlow {
+  from { box-shadow: 0 10px 22px rgba(0,0,0,.5), 0 0 10px rgba(255,165,2,.55); }
+  to { box-shadow: 0 10px 22px rgba(0,0,0,.5), 0 0 28px rgba(255,165,2,1); }
+}
+.game-card.pack-nomercy {
+  border-color: #2b2b2b; outline: 3px solid #c0392b;
+  box-shadow: 0 10px 22px rgba(0,0,0,.6), 0 0 22px rgba(192,57,43,.85);
+}
+.hand-card.playable.pack-stack, .hand-card.playable.pack-swap,
+.hand-card.playable.pack-reverse, .hand-card.playable.pack-speed,
+.hand-card.playable.pack-nomercy {
+  box-shadow: 0 18px 34px rgba(0,0,0,.55), 0 0 0 3px var(--gold), 0 0 30px rgba(255,211,42,.9);
+}
+.pack-badge {
+  position: absolute; z-index: 2; top: 3px; right: 4px;
+  font-size: .82rem; line-height: 1; background: rgba(0,0,0,.55);
+  border: 1.5px solid rgba(255,255,255,.75); border-radius: 999px; padding: 2px 3px;
+}
+.game-card.small .pack-badge { font-size: .62rem; top: 2px; right: 2px; }
+.game-card.big .pack-badge { font-size: 1.05rem; top: 5px; right: 6px; }
+.game-card .symbol.long { font-size: 1.5rem; letter-spacing: -.02em; }
+.game-card.big .symbol.long { font-size: 2.25rem; }
+.game-card.small .symbol.long { font-size: .95rem; }
+.game-card .corner.long-corner { font-size: .66rem; }
+.game-card .color-tag.long-tag { font-size: .5rem; letter-spacing: .04em; max-width: 94%; }
+
+/* Carta misteriosa boca abajo 🤫 */
+.card-mystery {
+  background:
+    radial-gradient(circle at 50% 42%, rgba(165,94,234,.55) 0 34%, transparent 35%),
+    repeating-linear-gradient(45deg, #241047 0 12px, #33175f 12px 24px);
+  border-color: #a55eea;
+  box-shadow: 0 10px 22px rgba(0,0,0,.55), 0 0 26px rgba(165,94,234,.8);
+  animation: mysteryWiggle 1.1s ease-in-out infinite alternate;
+}
+.card-mystery .symbol.mystery-q {
+  color: #3b1470; font-size: 4rem;
+  text-shadow: 0 3px 0 rgba(165,94,234,.55);
+}
+.card-mystery.small .symbol.mystery-q { font-size: 2.4rem; }
+@keyframes mysteryWiggle {
+  from { transform: rotate(-2deg) scale(1); }
+  to { transform: rotate(2deg) scale(1.04); }
+}
+.announced-pill {
+  position: absolute; z-index: 3; bottom: -12px; left: 50%; transform: translateX(-50%) rotate(-2deg);
+  border-radius: 999px; padding: 4px 14px; font-size: .82rem; font-weight: 900;
+  border: 2.5px solid #fff; white-space: nowrap; color: #fff;
+  background: linear-gradient(180deg, #a55eea, #6c2bd9);
+  text-shadow: 0 1px 4px rgba(0,0,0,.55);
+  box-shadow: 0 10px 24px rgba(0,0,0,.5);
+  animation: wobble .55s ease-in-out infinite alternate;
+}
+.announced-preview {
+  display: inline-block; margin-top: 4px; border-radius: 999px; padding: 4px 16px;
+  font-weight: 900; font-size: 1.15rem; border: 2.5px solid #fff; color: #fff;
+  background: linear-gradient(180deg, #a55eea, #6c2bd9);
+  text-shadow: 0 1px 4px rgba(0,0,0,.55); transform: rotate(-2deg);
+}
+
+/* Botón ¡MENTIRA! y revelación */
+.liar-btn {
+  background: linear-gradient(180deg, #c77dff, #6c2bd9);
+  color: #fff; font-weight: 900; font-size: 1.3rem; letter-spacing: .02em;
+  border: 4px solid #fff; border-radius: 999px; padding: 13px 30px;
+  box-shadow: 0 8px 0 #3b1470, 0 20px 44px rgba(108,43,217,.6);
+  animation: liarPulse .45s ease-in-out infinite alternate;
+}
+.liar-btn:active { transform: translateY(5px); box-shadow: 0 3px 0 #3b1470; }
+@keyframes liarPulse {
+  from { transform: scale(1) rotate(-2.5deg); }
+  to { transform: scale(1.12) rotate(2.5deg); }
+}
+.liar-reveal {
+  border-radius: 28px; padding: 22px 26px; text-align: center; color: #fff;
+  border: 4px solid #fff; backdrop-filter: blur(4px);
+}
+.liar-reveal.lied {
+  background: linear-gradient(180deg, rgba(255,71,87,.94), rgba(192,57,43,.94));
+  box-shadow: 0 30px 70px rgba(192,57,43,.65);
+}
+.liar-reveal.truth {
+  background: linear-gradient(180deg, rgba(46,213,115,.94), rgba(7,153,146,.94));
+  box-shadow: 0 30px 70px rgba(7,153,146,.6);
+}
+
+/* Cadena de velocidad ⚡ */
+.speed-badge {
+  background: linear-gradient(180deg, #ffa502, #e67e22);
+  border: 3px solid #fff; color: #fff; font-weight: 900; text-align: center;
+  border-radius: 999px; padding: 8px 18px; font-size: 1rem; max-width: 92%;
+  text-shadow: 0 1px 4px rgba(0,0,0,.45);
+  box-shadow: 0 12px 30px rgba(230,126,34,.6);
+  animation: speedShake .32s ease-in-out infinite alternate;
+}
+@keyframes speedShake {
+  from { transform: translateX(-2px) rotate(-1deg); }
+  to { transform: translateX(2px) rotate(1deg); }
+}
+.game-card.speed-draw { outline: 4px solid #ffa502; outline-offset: 3px; }
+
+/* Peligro y eliminación Sin piedad 💀 */
+.player-chip.danger {
+  border-color: #ff4757; background: rgba(255,71,87,.2);
+  animation: dangerPulse .6s ease-in-out infinite alternate;
+}
+@keyframes dangerPulse {
+  from { box-shadow: 0 0 0 2px rgba(255,71,87,.35), 0 0 14px rgba(255,71,87,.45); }
+  to { box-shadow: 0 0 0 4px rgba(255,71,87,.65), 0 0 34px rgba(255,71,87,.9); }
+}
+.player-chip.eliminated { opacity: .55; filter: grayscale(1); border-color: rgba(255,255,255,.25); }
+.card-count.danger-count {
+  background: #7a0d18; border-color: #ff6b81; color: #ffd7db;
+  animation: dangerPulse .6s ease-in-out infinite alternate;
+}
+
+/* Selector: entregar carta y anuncio mentiroso */
+.give-card { border-radius: 12px; transition: transform .15s ease; }
+.give-card:hover { transform: translateY(-8px) scale(1.08) rotate(-2deg); }
+.give-card:active { transform: scale(.95); }
+.announce-option {
+  background: rgba(255,255,255,.08); border: 2.5px solid rgba(255,255,255,.22);
+  border-radius: 16px; padding: 11px 6px; font-weight: 900; color: #fff;
+  transition: all .15s ease;
+}
+.announce-option:hover { background: rgba(255,255,255,.16); }
+.announce-option.selected {
+  border-color: var(--gold); background: rgba(255,211,42,.22);
+  box-shadow: 0 0 0 2px rgba(255,211,42,.4); transform: scale(1.05) rotate(-1deg);
+}
+.announce-color {
+  border: 3px solid rgba(255,255,255,.5); border-radius: 14px; padding: 10px 2px;
+  font-weight: 900; font-size: .72rem; color: #fff;
+  text-shadow: 0 1px 4px rgba(0,0,0,.6); transition: all .15s ease;
+}
+.announce-color.selected {
+  border-color: #fff; transform: scale(1.1) rotate(-2deg);
+  box-shadow: 0 0 0 3px var(--gold), 0 12px 24px rgba(0,0,0,.45);
+}
+
+@media (max-width: 640px) {
+  .game-card .symbol.long { font-size: 1.2rem; }
+  .game-card.big .symbol.long { font-size: 1.85rem; }
+  .card-mystery .symbol.mystery-q { font-size: 3.2rem; }
+  .liar-btn { font-size: 1.1rem; padding: 12px 22px; }
+  .speed-badge { font-size: .88rem; }
+  .announced-pill { font-size: .74rem; }
+}

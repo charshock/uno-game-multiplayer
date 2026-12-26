@@ -1,0 +1,646 @@
+// Lógica de salas compartida entre el servidor Node y Cloudflare Workers
+// (Durable Objects): sin red, sin node:* — solo Web APIs (crypto,
+// structuredClone) disponibles en ambos entornos. El transporte (WebSocket
+// nativo JSON) vive en cada servidor; aquí solo estado + reglas de sala.
+//
+// RoomState es 100% serializable (toJSON/fromJSON): el servidor Node lo
+// guarda en memoria y el Durable Object lo persiste tal cual.
+
+import {
+  applyAction,
+  createGame,
+  legalActions,
+  removePlayer,
+  setConnected,
+  topCard,
+  DEFAULT_CONFIG,
+  type Action,
+  type Card,
+  type GameConfig,
+  type GameEvent,
+  type GameState,
+} from '@una/engine';
+
+export interface RoomPlayerState {
+  id: string;
+  name: string;
+  avatar: string;
+  token: string;
+  connected: boolean;
+  disconnectedAt: number | null;
+}
+
+export interface ChatMessage {
+  id: string;
+  playerId: string;
+  name: string;
+  avatar: string;
+  text: string;
+  at: number;
+}
+
+export interface RoomState {
+  code: string;
+  hostId: string | null;
+  players: RoomPlayerState[];
+  order: string[];
+  config: GameConfig;
+  status: 'lobby' | 'playing' | 'roundEnd';
+  game: GameState | null;
+  chat: ChatMessage[];
+  lastActivity: number;
+  initialized: boolean;
+}
+
+export type RoomResult =
+  | {
+      ok: true;
+      ack?: Record<string, unknown>;
+      events?: GameEvent[];
+      chatMessage?: ChatMessage;
+      kickedPlayerId?: string;
+      broadcast: boolean;
+      deleted?: boolean;
+    }
+  | { ok: false; error: string; broadcast?: boolean };
+
+export const MAX_PLAYERS = 10;
+export const ROOM_TTL_MS = 2 * 60 * 60 * 1000;
+
+// Sin nadie conectado la sala expira antes (30 min) que el TTL total (2 h).
+const EMPTY_ROOM_TTL_MS = 30 * 60 * 1000;
+
+const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // sin 0/O ni 1/I
+
+/** Código de sala de 6 caracteres, sin caracteres ambiguos. */
+export function makeRoomCode(): string {
+  let code = '';
+  // Rechazo de sesgo de módulo: 256 no es múltiplo de 31 (largo del alfabeto).
+  const limit = 256 - (256 % CODE_ALPHABET.length);
+  while (code.length < 6) {
+    const bytes = new Uint8Array(6 - code.length);
+    globalThis.crypto.getRandomValues(bytes);
+    for (const byte of bytes) {
+      if (byte < limit) code += CODE_ALPHABET[byte % CODE_ALPHABET.length];
+    }
+  }
+  return code;
+}
+
+/** Semilla de partida en [1, 2^31), como el randomInt(1, 2 ** 31) original. */
+function randomSeed(): number {
+  const values = new Uint32Array(1);
+  globalThis.crypto.getRandomValues(values);
+  return (values[0] % (2 ** 31 - 1)) + 1;
+}
+
+function cleanName(raw: unknown): string {
+  const name = String(raw ?? '').trim().slice(0, 20);
+  return name || 'Jugador';
+}
+
+function cleanAvatar(raw: unknown): string {
+  const avatar = String(raw ?? '🦊').trim().slice(0, 8);
+  return avatar || '🦊';
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export class RoomCore {
+  state: RoomState;
+
+  // Rate limits por jugador: en memoria, no se persisten (al reiniciar el
+  // proceso/DO se reinician, igual que antes por socket).
+  private rate = new Map<string, { chat: number[]; action: number[] }>();
+
+  constructor(state: RoomState) {
+    this.state = state;
+  }
+
+  /** Sala nueva: lobby vacío, sin anfitrión hasta que entra el primero. */
+  static create(code: string): RoomCore {
+    return new RoomCore({
+      code,
+      hostId: null,
+      players: [],
+      order: [],
+      config: structuredClone(DEFAULT_CONFIG),
+      status: 'lobby',
+      game: null,
+      chat: [],
+      lastActivity: Date.now(),
+      initialized: true,
+    });
+  }
+
+  /**
+   * Reconstruye desde un estado persistido (p. ej. storage del Durable
+   * Object). Devuelve null si el dato no tiene la forma de un RoomState.
+   */
+  static fromJSON(raw: unknown): RoomCore | null {
+    if (!isRecord(raw)) return null;
+    if (typeof raw.code !== 'string' || raw.code.length === 0) return null;
+    if (typeof raw.initialized !== 'boolean') return null;
+    if (raw.status !== 'lobby' && raw.status !== 'playing' && raw.status !== 'roundEnd') {
+      return null;
+    }
+    if (typeof raw.lastActivity !== 'number' || !Number.isFinite(raw.lastActivity)) return null;
+    if (!Array.isArray(raw.players) || !Array.isArray(raw.order) || !Array.isArray(raw.chat)) {
+      return null;
+    }
+    if (raw.hostId !== null && typeof raw.hostId !== 'string') return null;
+    if (raw.game !== null && !isRecord(raw.game)) return null;
+    if (isRecord(raw.game) && !Array.isArray(raw.game.players)) return null;
+
+    const players: RoomPlayerState[] = [];
+    const seenIds = new Set<string>();
+    for (const entry of raw.players) {
+      if (!isRecord(entry)) return null;
+      if (
+        typeof entry.id !== 'string' ||
+        typeof entry.name !== 'string' ||
+        typeof entry.avatar !== 'string' ||
+        typeof entry.token !== 'string' ||
+        typeof entry.connected !== 'boolean' ||
+        (entry.disconnectedAt !== null && typeof entry.disconnectedAt !== 'number')
+      ) {
+        return null;
+      }
+      if (seenIds.has(entry.id)) continue;
+      seenIds.add(entry.id);
+      players.push({
+        id: entry.id,
+        name: entry.name,
+        avatar: entry.avatar,
+        token: entry.token,
+        connected: entry.connected,
+        disconnectedAt: entry.disconnectedAt,
+      });
+    }
+
+    // Orden reparado: solo ids existentes, sin duplicados, nadie fuera.
+    const order: string[] = [];
+    for (const id of raw.order) {
+      if (typeof id === 'string' && seenIds.has(id) && !order.includes(id)) order.push(id);
+    }
+    for (const player of players) {
+      if (!order.includes(player.id)) order.push(player.id);
+    }
+
+    const chat: ChatMessage[] = [];
+    for (const entry of raw.chat) {
+      if (
+        isRecord(entry) &&
+        typeof entry.id === 'string' &&
+        typeof entry.playerId === 'string' &&
+        typeof entry.name === 'string' &&
+        typeof entry.avatar === 'string' &&
+        typeof entry.text === 'string' &&
+        typeof entry.at === 'number'
+      ) {
+        chat.push({
+          id: entry.id,
+          playerId: entry.playerId,
+          name: entry.name,
+          avatar: entry.avatar,
+          text: entry.text,
+          at: entry.at,
+        });
+      }
+    }
+
+    const hostId =
+      typeof raw.hostId === 'string' && seenIds.has(raw.hostId)
+        ? raw.hostId
+        : (order[0] ?? null);
+
+    return new RoomCore({
+      code: raw.code,
+      hostId,
+      players,
+      order,
+      config: normalizeConfig(raw.config),
+      status: raw.status,
+      game: raw.game === null ? null : structuredClone(raw.game as unknown as GameState),
+      chat,
+      lastActivity: raw.lastActivity,
+      initialized: raw.initialized,
+    });
+  }
+
+  /** Copia serializable del estado (para persistir o inspeccionar). */
+  toJSON(): RoomState {
+    return structuredClone(this.state);
+  }
+
+  /**
+   * Vista personal de un jugador: jamás incluye cartas ajenas (TDD §4).
+   * Misma forma que la buildView original del servidor Socket.IO.
+   */
+  buildView(playerId: string, gameName: string): unknown {
+    const room = this.state;
+    const game = room.game;
+    const me = room.players.find((p) => p.id === playerId);
+    let gameView = null;
+    if (game && me) {
+      const myLegal = legalActions(game, playerId);
+      // En modo mentiroso también se puede bajar boca abajo: esas cartas
+      // (playFaceDown) cuentan como jugables para el cliente.
+      const legalCardIds = [
+        ...new Set(
+          myLegal
+            .filter((a) => a.type === 'playCard' || a.type === 'playFaceDown')
+            .map((a) => (a as { cardId: string }).cardId),
+        ),
+      ];
+      const myEnginePlayer = game.players.find((p) => p.id === playerId);
+      // CRÍTICO (modo mentiroso): si hay una carta boca abajo sin revelar,
+      // la vista solo muestra el ANUNCIO como carta pseudo. La carta real
+      // del descarte jamás sale del servidor hasta el reto (liarRevealed).
+      const liar = game.liarPending;
+      const realTop = topCard(game);
+      const topCardView: Card = liar
+        ? {
+            id: 'face-down',
+            color: liar.announced.color,
+            kind: liar.announced.kind,
+            value: liar.announced.value,
+          }
+        : realTop;
+      gameView = {
+        yourHand: structuredClone(myEnginePlayer?.hand ?? []),
+        topCard: structuredClone(topCardView),
+        topCardFaceDown: liar !== null,
+        liarPending: liar
+          ? { playerId: liar.playerId, announced: { ...liar.announced } }
+          : null,
+        speedRemaining: game.speedRemaining,
+        currentColor: game.currentColor,
+        turnPlayerId: game.players[game.turnIndex]?.id ?? null,
+        direction: game.direction,
+        pendingDraw: game.pendingDraw,
+        pendingKind: game.pendingKind,
+        phase: game.phase,
+        // Solo quien tiene el turno ve su carta robada; y nunca si coincidiera
+        // con la carta boca abajo de otro (defensa extra anti-filtración).
+        drawnCardId:
+          game.players[game.turnIndex]?.id === playerId &&
+          !(liar && liar.playerId !== playerId && game.drawnCardId === realTop.id)
+            ? game.drawnCardId
+            : null,
+        legalCardIds,
+        canDraw: myLegal.some((a) => a.type === 'drawCard'),
+        canPass: myLegal.some((a) => a.type === 'passAfterDraw'),
+        unoWindow: structuredClone(game.unoWindow),
+        roundWinnerId: game.roundWinnerId,
+        lastRoundPoints: game.lastRoundPoints,
+        roundNumber: game.roundNumber,
+        drawPileCount: game.drawPile.length,
+      };
+    }
+    return {
+      gameName,
+      code: room.code,
+      status: room.status,
+      hostId: room.hostId,
+      youId: playerId,
+      config: structuredClone(room.config),
+      players: room.order
+        .map((id) => room.players.find((p) => p.id === id))
+        .filter((p): p is RoomPlayerState => Boolean(p))
+        .map((p) => ({
+          id: p.id,
+          name: p.name,
+          avatar: p.avatar,
+          connected: p.connected,
+          isHost: p.id === room.hostId,
+          cardCount: game?.players.find((gp) => gp.id === p.id)?.hand.length ?? 0,
+          eliminated: game?.players.find((gp) => gp.id === p.id)?.eliminated ?? false,
+          score: game?.scores[p.id] ?? 0,
+        })),
+      game: gameView,
+      chat: structuredClone(room.chat.slice(-60)),
+    };
+  }
+
+  join(payload: { name?: unknown; avatar?: unknown; token?: unknown }): RoomResult {
+    const room = this.state;
+    if (!room.initialized) {
+      return { ok: false, error: 'Esa sala no existe. Revisa el código.' };
+    }
+    // Reconexión con token (también en partida o con la sala llena).
+    if (typeof payload?.token === 'string' && payload.token.length > 0) {
+      const existing = room.players.find((p) => p.token === payload.token);
+      if (existing) {
+        existing.connected = true;
+        existing.disconnectedAt = null;
+        if (room.game) room.game = setConnected(room.game, existing.id, true);
+        this.touch();
+        return {
+          ok: true,
+          broadcast: true,
+          ack: {
+            ok: true,
+            code: room.code,
+            playerId: existing.id,
+            token: existing.token,
+            reconnected: true,
+          },
+        };
+      }
+    }
+    if (room.status !== 'lobby') {
+      return {
+        ok: false,
+        error: 'La partida ya empezó. Pide que te esperen a la revancha o crea otra sala.',
+      };
+    }
+    if (room.players.length >= MAX_PLAYERS) {
+      return { ok: false, error: 'La sala está llena (10 jugadores).' };
+    }
+    const player: RoomPlayerState = {
+      id: globalThis.crypto.randomUUID(),
+      name: this.uniqueName(cleanName(payload?.name)),
+      avatar: cleanAvatar(payload?.avatar),
+      token: globalThis.crypto.randomUUID(),
+      connected: true,
+      disconnectedAt: null,
+    };
+    room.players.push(player);
+    room.order.push(player.id);
+    if (room.hostId === null || room.players.length === 1) room.hostId = player.id;
+    this.touch();
+    return {
+      ok: true,
+      broadcast: true,
+      ack: { ok: true, code: room.code, playerId: player.id, token: player.token },
+    };
+  }
+
+  configure(playerId: string, payload: unknown): RoomResult {
+    const room = this.state;
+    if (room.hostId !== playerId) {
+      return { ok: false, error: 'Solo el anfitrión configura la sala' };
+    }
+    if (room.status !== 'lobby') return { ok: false, error: 'Solo se configura en el lobby' };
+    const body = isRecord(payload) ? payload : {};
+    const packs = isRecord(body.packs) ? body.packs : {};
+    const modes = isRecord(body.modes) ? body.modes : {};
+    // Solo claves conocidas y booleanas: nada de inyectar campos en config.
+    // Los packs se combinan entre sí y con un modo.
+    for (const key of ['stack', 'swap', 'reverse', 'speed'] as const) {
+      const value = packs[key];
+      if (typeof value === 'boolean') room.config.packs[key] = value;
+    }
+    // Modos mentiroso y No Mercy son excluyentes: encender uno apaga el
+    // otro automáticamente (si vinieran ambos, gana el último del payload).
+    for (const [key, value] of Object.entries(modes)) {
+      if (typeof value !== 'boolean') continue;
+      if (key === 'liar') {
+        room.config.modes.liar = value;
+        if (value) room.config.modes.noMercy = false;
+      } else if (key === 'noMercy') {
+        room.config.modes.noMercy = value;
+        if (value) room.config.modes.liar = false;
+      }
+    }
+    this.touch();
+    return { ok: true, broadcast: true, ack: { ok: true } };
+  }
+
+  start(playerId: string): RoomResult {
+    const room = this.state;
+    if (room.hostId !== playerId) {
+      return { ok: false, error: 'Solo el anfitrión inicia la partida' };
+    }
+    if (room.status !== 'lobby') return { ok: false, error: 'La partida ya empezó' };
+    const ids = room.order.filter((id) => room.players.some((p) => p.id === id));
+    if (ids.length < 2) return { ok: false, error: 'Se necesitan al menos 2 jugadores' };
+    room.game = createGame(ids, randomSeed(), room.config);
+    this.syncStatus();
+    this.touch();
+    return { ok: true, broadcast: true, ack: { ok: true } };
+  }
+
+  rematch(playerId: string): RoomResult {
+    const room = this.state;
+    if (!room.game) return { ok: false, error: 'No hay partida' };
+    if (room.hostId !== playerId) {
+      return { ok: false, error: 'Solo el anfitrión pide la revancha' };
+    }
+    if (room.status !== 'roundEnd') return { ok: false, error: 'La ronda aún no termina' };
+    const ids = room.order.filter((id) => room.players.some((p) => p.id === id));
+    if (ids.length < 2) return { ok: false, error: 'Se necesitan al menos 2 jugadores' };
+    room.game = createGame(
+      ids,
+      randomSeed(),
+      room.config,
+      room.game.scores,
+      room.game.roundNumber + 1,
+    );
+    this.syncStatus();
+    this.touch();
+    return { ok: true, broadcast: true, ack: { ok: true } };
+  }
+
+  backToLobby(playerId: string): RoomResult {
+    const room = this.state;
+    if (room.hostId !== playerId) {
+      return { ok: false, error: 'Solo el anfitrión vuelve al lobby' };
+    }
+    room.game = null;
+    this.syncStatus();
+    this.touch();
+    return { ok: true, broadcast: true, ack: { ok: true } };
+  }
+
+  action(playerId: string, action: unknown): RoomResult {
+    const room = this.state;
+    if (!room.game) return { ok: false, error: 'No hay partida en curso' };
+    if (!this.rateOk(playerId, 'action', 30, 5000)) {
+      return { ok: false, error: 'Vas muy rápido, espera un momento' };
+    }
+    if (!isRecord(action) || typeof action.type !== 'string') {
+      return { ok: false, error: 'Acción inválida' };
+    }
+    // El servidor impone la identidad: nadie juega por otro.
+    const safeAction = { ...action, playerId } as Action;
+    const result = applyAction(room.game, safeAction);
+    if ('error' in result) return { ok: false, error: result.error };
+    room.game = result.state;
+    this.syncStatus();
+    this.touch();
+    return { ok: true, broadcast: true, ack: { ok: true }, events: result.events };
+  }
+
+  kick(playerId: string, targetId: unknown): RoomResult {
+    const room = this.state;
+    if (room.hostId !== playerId) {
+      return { ok: false, error: 'Solo el anfitrión puede expulsar' };
+    }
+    const target =
+      typeof targetId === 'string' ? room.players.find((p) => p.id === targetId) : undefined;
+    if (!target) return { ok: false, error: 'Jugador no encontrado' };
+    if (target.id === room.hostId) {
+      return { ok: false, error: 'No te puedes expulsar a ti mismo' };
+    }
+    if (room.status !== 'lobby' && target.connected) {
+      return { ok: false, error: 'En partida solo se expulsa a quien está desconectado' };
+    }
+    room.players = room.players.filter((p) => p.id !== target.id);
+    room.order = room.order.filter((id) => id !== target.id);
+    this.rate.delete(target.id);
+    let events: GameEvent[] | undefined;
+    if (room.game) {
+      const result = removePlayer(room.game, target.id);
+      if (!('error' in result)) {
+        room.game = result.state;
+        events = result.events;
+      }
+    }
+    this.syncStatus();
+    this.touch();
+    return {
+      ok: true,
+      broadcast: true,
+      ack: { ok: true },
+      events,
+      kickedPlayerId: target.id,
+    };
+  }
+
+  chat(playerId: string, payload: unknown): RoomResult {
+    const room = this.state;
+    const me = room.players.find((p) => p.id === playerId);
+    if (!me) return { ok: false, error: 'No estás en una sala' };
+    if (!this.rateOk(playerId, 'chat', 8, 5000)) {
+      return { ok: false, error: 'Vas muy rápido con el chat' };
+    }
+    const text = String(isRecord(payload) ? (payload.text ?? '') : '')
+      .trim()
+      .slice(0, 200);
+    if (!text) return { ok: false, error: 'Mensaje vacío' };
+    const message: ChatMessage = {
+      id: globalThis.crypto.randomUUID(),
+      playerId,
+      name: me.name,
+      avatar: me.avatar,
+      text,
+      at: Date.now(),
+    };
+    room.chat.push(message);
+    if (room.chat.length > 200) room.chat.splice(0, room.chat.length - 200);
+    this.touch();
+    return { ok: true, broadcast: false, ack: { ok: true }, chatMessage: message };
+  }
+
+  leave(playerId: string): RoomResult {
+    const room = this.state;
+    const me = room.players.find((p) => p.id === playerId);
+    if (!me) return { ok: false, error: 'No estás en una sala' };
+    if (room.status === 'lobby') {
+      room.players = room.players.filter((p) => p.id !== playerId);
+      room.order = room.order.filter((id) => id !== playerId);
+      this.rate.delete(playerId);
+      if (room.order.length === 0) {
+        room.hostId = null;
+        this.touch();
+        return { ok: true, broadcast: true, ack: { ok: true }, deleted: true };
+      }
+      if (room.hostId === playerId) room.hostId = room.order[0];
+      this.touch();
+      return { ok: true, broadcast: true, ack: { ok: true } };
+    }
+    // En partida, salir = desconectarse (puede volver con su link).
+    return this.markDisconnected(me);
+  }
+
+  disconnect(playerId: string): RoomResult {
+    const me = this.state.players.find((p) => p.id === playerId);
+    if (!me) return { ok: true, broadcast: false, ack: { ok: true } };
+    if (!me.connected) return { ok: true, broadcast: false, ack: { ok: true } };
+    return this.markDisconnected(me);
+  }
+
+  /** Expiración: 30 min sin nadie conectado, o 2 h de inactividad total. */
+  isExpired(now: number): boolean {
+    const anyoneConnected = this.state.players.some((p) => p.connected);
+    const idleMs = now - this.state.lastActivity;
+    return (!anyoneConnected && idleMs > EMPTY_ROOM_TTL_MS) || idleMs > ROOM_TTL_MS;
+  }
+
+  private markDisconnected(player: RoomPlayerState): RoomResult {
+    player.connected = false;
+    player.disconnectedAt = Date.now();
+    if (this.state.game) {
+      this.state.game = setConnected(this.state.game, player.id, false);
+    }
+    this.touch();
+    return { ok: true, broadcast: true, ack: { ok: true } };
+  }
+
+  private syncStatus(): void {
+    const room = this.state;
+    if (!room.game) room.status = 'lobby';
+    else room.status = room.game.phase === 'roundEnd' ? 'roundEnd' : 'playing';
+  }
+
+  private touch(): void {
+    this.state.lastActivity = Date.now();
+  }
+
+  private uniqueName(base: string, exceptId?: string): string {
+    const taken = new Set(
+      this.state.players
+        .filter((p) => p.id !== exceptId)
+        .map((p) => p.name.toLowerCase()),
+    );
+    if (!taken.has(base.toLowerCase())) return base;
+    for (let i = 2; i < 100; i++) {
+      const candidate = `${base} ${i}`;
+      if (!taken.has(candidate.toLowerCase())) return candidate;
+    }
+    return base;
+  }
+
+  private rateOk(
+    playerId: string,
+    bucket: 'chat' | 'action',
+    limit: number,
+    windowMs: number,
+  ): boolean {
+    let entry = this.rate.get(playerId);
+    if (!entry) {
+      entry = { chat: [], action: [] };
+      this.rate.set(playerId, entry);
+    }
+    const stamps = entry[bucket];
+    const now = Date.now();
+    while (stamps.length && now - stamps[0] > windowMs) stamps.shift();
+    if (stamps.length >= limit) return false;
+    stamps.push(now);
+    return true;
+  }
+}
+
+/** Completa una config persistida incompleta con los valores por defecto. */
+function normalizeConfig(raw: unknown): GameConfig {
+  const config = structuredClone(DEFAULT_CONFIG);
+  if (!isRecord(raw)) return config;
+  if (isRecord(raw.packs)) {
+    for (const key of ['stack', 'swap', 'reverse', 'speed'] as const) {
+      if (typeof raw.packs[key] === 'boolean') config.packs[key] = raw.packs[key];
+    }
+  }
+  if (isRecord(raw.modes)) {
+    for (const key of ['liar', 'noMercy'] as const) {
+      if (typeof raw.modes[key] === 'boolean') config.modes[key] = raw.modes[key];
+    }
+  }
+  if (typeof raw.handSize === 'number' && Number.isFinite(raw.handSize)) {
+    config.handSize = raw.handSize;
+  }
+  return config;
+}

@@ -1,36 +1,21 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { io as ioClient, type Socket } from 'socket.io-client';
-import { createAppServer, type AppServer, type RoomView } from '../src/index.js';
+import { createAppServer, type AppServer } from '../src/index.js';
+import {
+  TestClient,
+  createRoom,
+  emitAck,
+  nextView,
+  type RoomView,
+} from './helpers.js';
 
 let server: AppServer;
 let baseUrl: string;
-const sockets: Socket[] = [];
+const clients: TestClient[] = [];
 
-function connect(): Socket {
-  const s = ioClient(baseUrl, { transports: ['websocket'], forceNew: true });
-  sockets.push(s);
-  return s;
-}
-
-function emitAck<T = { ok: boolean; error?: string }>(socket: Socket, event: string, payload?: unknown): Promise<T> {
-  return new Promise((resolve) => socket.emit(event, payload ?? {}, resolve));
-}
-
-function nextView(socket: Socket, pred: (v: RoomView) => boolean = () => true): Promise<RoomView> {
-  return new Promise((resolve) => {
-    const handler = (v: RoomView) => {
-      if (pred(v)) {
-        socket.off('room:view', handler);
-        resolve(v);
-      }
-    };
-    socket.on('room:view', handler);
-  });
-}
-
-async function waitConnected(socket: Socket): Promise<void> {
-  if (socket.connected) return;
-  await new Promise<void>((resolve) => socket.once('connect', () => resolve()));
+async function connect(code: string): Promise<TestClient> {
+  const client = await TestClient.connect(baseUrl, code);
+  clients.push(client);
+  return client;
 }
 
 beforeAll(async () => {
@@ -40,7 +25,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  for (const s of sockets) s.disconnect();
+  for (const c of clients) c.disconnect();
   await server.close();
 });
 
@@ -53,21 +38,24 @@ describe('servidor de salas', () => {
   });
 
   it('crear sala, entrar 4 jugadores, iniciar y no filtrar cartas ajenas', async () => {
-    const host = connect();
-    await waitConnected(host);
-    const created = await emitAck<{ ok: boolean; code: string; playerId: string; token: string }>(
-      host, 'room:create', { name: 'Char', avatar: '🦊' },
-    );
+    const created = await createRoom(baseUrl);
     expect(created.ok).toBe(true);
     expect(created.code).toMatch(/^[A-HJ-KM-NP-Z2-9]{6}$/);
 
-    const guests: Socket[] = [];
+    // El primero que entra a la sala creada es el anfitrión
+    const host = await connect(created.code);
+    const hostAck = await emitAck<{ ok: boolean; code: string; playerId: string; token: string }>(
+      host, 'room:join', { name: 'Char', avatar: '🦊' },
+    );
+    expect(hostAck.ok).toBe(true);
+    expect(hostAck.code).toBe(created.code);
+
+    const guests: TestClient[] = [];
     const guestAcks: { playerId: string; token: string }[] = [];
     for (const name of ['Ana', 'Beto', 'Cora']) {
-      const g = connect();
-      await waitConnected(g);
+      const g = await connect(created.code);
       const joined = await emitAck<{ ok: boolean; playerId: string; token: string }>(
-        g, 'room:join', { code: created.code, name, avatar: '🐼' },
+        g, 'room:join', { name, avatar: '🐼' },
       );
       expect(joined.ok).toBe(true);
       guests.push(g);
@@ -101,8 +89,8 @@ describe('servidor de salas', () => {
     // Acción inválida: jugar fuera de turno / carta inventada
     const turnView = views.find((v) => v.game?.turnPlayerId === v.youId)!;
     const notTurnIdx = views.findIndex((v) => v.game?.turnPlayerId !== v.youId);
-    const allSockets = [host, ...guests];
-    const bad = await emitAck(allSockets[notTurnIdx], 'game:action', {
+    const allClients = [host, ...guests];
+    const bad = await emitAck(allClients[notTurnIdx], 'game:action', {
       type: 'drawCard', playerId: 'quien-sea',
     });
     expect(bad.ok).toBe(false);
@@ -118,12 +106,12 @@ describe('servidor de salas', () => {
     expect(msg.name).toBe('Char');
 
     // Guardar para siguientes pruebas
-    (globalThis as Record<string, unknown>).__room = { host, guests, guestAcks, created, views };
+    (globalThis as Record<string, unknown>).__room = { host, hostAck, guests, guestAcks, created, views };
   });
 
   it('desconexión y reconexión con token recupera la misma mano', async () => {
     const { host, guests, guestAcks, created, views } = (globalThis as Record<string, never>).__room as {
-      host: Socket; guests: Socket[]; guestAcks: { playerId: string; token: string }[];
+      host: TestClient; guests: TestClient[]; guestAcks: { playerId: string; token: string }[];
       created: { code: string }; views: RoomView[];
     };
     const anaHandBefore = views[1].game!.yourHand.map((c) => c.id).sort();
@@ -131,11 +119,10 @@ describe('servidor de salas', () => {
     const hostView = await nextView(host, (v) => v.players.some((p) => p.name === 'Ana' && !p.connected));
     expect(hostView.players.find((p) => p.name === 'Ana')?.cardCount).toBe(7);
 
-    const anaBack = connect();
-    await waitConnected(anaBack);
+    const anaBack = await connect(created.code);
     const viewPromise = nextView(anaBack, (v) => v.status === 'playing');
     const rejoined = await emitAck<{ ok: boolean; reconnected?: boolean }>(anaBack, 'room:join', {
-      code: created.code, name: 'Ana', avatar: '🐼', token: guestAcks[0].token,
+      name: 'Ana', avatar: '🐼', token: guestAcks[0].token,
     });
     expect(rejoined.ok).toBe(true);
     expect(rejoined.reconnected).toBe(true);
@@ -147,34 +134,32 @@ describe('servidor de salas', () => {
   });
 
   it('expulsar a un desconectado y seguir jugando hasta terminar la ronda + revancha', async () => {
-    const { host, guests } = (globalThis as Record<string, never>).__room as {
-      host: Socket; guests: Socket[];
+    const { host, hostAck, guests, guestAcks } = (globalThis as Record<string, never>).__room as {
+      host: TestClient; hostAck: { playerId: string };
+      guests: TestClient[]; guestAcks: { playerId: string; token: string }[];
     };
     const hostViewP = nextView(host, (v) => v.players.length === 3);
     const room = [...server.rooms.values()][0];
-    const ana = [...room.players.values()].find((p) => p.name === 'Ana')!;
+    const ana = room.state.players.find((p) => p.name === 'Ana')!;
     const res = await emitAck(host, 'host:kick', { targetId: ana.id });
     expect(res.ok).toBe(true);
     const view3 = await hostViewP;
     expect(view3.players).toHaveLength(3);
 
     // Jugar automáticamente con las vistas de cada cliente hasta roundEnd
-    const clients = [host, guests[1], guests[2]];
+    const clientsInGame = [host, guests[1], guests[2]];
+    const clientIds = [hostAck.playerId, guestAcks[1].playerId, guestAcks[2].playerId];
     const latest = new Map<string, RoomView>();
-    for (const c of clients) c.on('room:view', (v: RoomView) => latest.set(v.youId, v));
+    for (const c of clientsInGame) c.on('room:view', (v: RoomView) => latest.set(v.youId, v));
     // Las vistas llegan por broadcast en cada acción; la primera iteración
     // puede no tener vista y roba, lo que dispara el broadcast inicial.
     let steps = 0;
-    while (steps++ < 800) {
+    while (steps++ < 5000) {
       const roomNow = [...server.rooms.values()][0];
-      if (roomNow.status === 'roundEnd') break;
-      const game = roomNow.game!;
+      if (roomNow.state.status === 'roundEnd') break;
+      const game = roomNow.state.game!;
       const turnId = game.players[game.turnIndex].id;
-      const turnPlayer = roomNow.players.get(turnId)!;
-      const socket = clients.find((c) => {
-        const v = latest.get(turnId);
-        return v && c.id === turnPlayer.socketId;
-      }) ?? clients.find((c) => c.id === turnPlayer.socketId);
+      const socket = clientsInGame[clientIds.indexOf(turnId)];
       if (!socket) throw new Error('Sin socket para el turno');
       const view = latest.get(turnId);
       const legalIds = view?.game?.legalCardIds ?? [];
@@ -202,8 +187,8 @@ describe('servidor de salas', () => {
       await new Promise((r) => setTimeout(r, 5));
     }
     const roomFinal = [...server.rooms.values()][0];
-    expect(roomFinal.status).toBe('roundEnd');
-    expect(roomFinal.game?.roundWinnerId).toBeTruthy();
+    expect(roomFinal.state.status).toBe('roundEnd');
+    expect(roomFinal.state.game?.roundWinnerId).toBeTruthy();
 
     // Revancha
     const rematchView = nextView(host, (v) => v.status === 'playing' && v.game?.roundNumber === 2);
@@ -211,5 +196,7 @@ describe('servidor de salas', () => {
     const rv = await rematchView;
     expect(rv.game?.yourHand).toHaveLength(7);
     expect(rv.players.some((p) => p.score > 0)).toBe(true);
-  });
+    // Timeout amplio: el rate limit (30 acciones/5 s por jugador) acota el
+    // ritmo de la partida automática y una ronda larga supera los 5 s.
+  }, 60_000);
 });
