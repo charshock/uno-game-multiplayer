@@ -625,7 +625,7 @@ body {
 }
 
 /* Mano del jugador en escritorio: solapamiento adaptable y scroll horizontal. */
-.hand-container { scroll-snap-type: x mandatory; }
+.hand-container { display: flex; align-items: flex-end; scroll-snap-type: x mandatory; }
 .hand-snap { scroll-snap-align: center; }
 .hand-scroll {
   position: absolute; top: 50%; transform: translateY(-50%);

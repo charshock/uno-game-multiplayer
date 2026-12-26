@@ -934,7 +934,7 @@ export default function App() {
       (myTurn && game.yourHand.length === 2));
 
   return (
-    <div className="confetti-bg min-h-full flex flex-col relative overflow-hidden">
+    <div className={`confetti-bg flex flex-col relative overflow-hidden ${game ? 'h-[100dvh]' : 'min-h-full'}`}>
       {/* Encabezado */}
       <header className="relative z-20 flex items-center gap-1.5 sm:gap-2 px-3 sm:px-5 py-3">
         <div className="hidden min-[430px]:block"><Logo /></div>
@@ -1114,7 +1114,7 @@ export default function App() {
           {view.players.length < 2 && <p className="text-white/60 font-semibold mt-2">Falta al menos 1 jugador más</p>}
         </main>
       ) : game && (
-        <main className="relative z-10 flex-1 flex flex-col px-2 sm:px-4 pb-3 max-w-6xl w-full mx-auto">
+        <main className="relative z-10 flex-1 min-h-0 flex flex-col px-2 sm:px-4 pb-3 max-w-6xl w-full mx-auto">
           {/* Packs y modos activos */}
           <div className="flex gap-1.5 overflow-x-auto no-scrollbar pt-1 px-1 justify-start sm:justify-center">
             {activeChips.length === 0 ? (
@@ -1165,7 +1165,7 @@ export default function App() {
           </div>
 
           {/* Mesa */}
-          <div className="flex-1 flex flex-col justify-center">
+          <div className="flex-1 min-h-0 flex flex-col justify-center overflow-y-auto no-scrollbar">
           <div key={flashKey} className={`table-felt ${flashKey ? 'color-flash' : ''} relative mx-auto w-full max-w-3xl px-4 py-6 sm:py-9 flex flex-col items-center gap-3`}>
             <div className="flex items-end gap-5 sm:gap-9">
               <button
