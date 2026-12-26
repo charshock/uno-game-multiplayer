@@ -22,8 +22,13 @@ packages/
   server/     Node + WebSocket nativo, alternativa local/Docker
   client/     React + Vite + Tailwind + Motion, PWA básica
 scripts/
-  prueba-cloudflare.mjs  Prueba en vivo contra wrangler dev
-  screenshots.mjs        Capturas reales con Chromium headless (4 jugadores por UI)
+  prueba-cloudflare.mjs       Prueba en vivo contra wrangler dev
+  prueba-modos-cloudflare.mjs Mentiroso (verdad+mentira) y Sin piedad (7, 0, +10, eliminación) en vivo
+  prueba-salida-host.mjs      Host sale/regresa (lobby y partida), interino y regla de casa en vivo
+  screenshots-cambios.mjs     Capturas del interruptor de regla, botón de menú y regreso a la sala
+  screenshots.mjs             Capturas reales con Chromium headless (4 jugadores por UI)
+  screenshots-fases.mjs       Capturas de packs y mentiroso
+  screenshots-modos.mjs       Capturas de ayuda, ventana de reto, revelación y Sin piedad
 screenshots/        Capturas de celular y escritorio
 ```
 
@@ -111,11 +116,28 @@ Ningún secreto en el repo.
   todo el acumulado y pierde turno. Sin reto al +4.
 - Gritar ¡Una! al bajar a una carta; si te cachan antes de que juegue el
   siguiente, robas 2.
-- Robar 1 y bajarla si sirve; Reversa con 2 jugadores actúa como Salta.
+- 🏠 Regla de la casa **«Comer hasta que salga jugable»**, activada por
+  defecto (interruptor en el lobby, visible para todos): si no tienes
+  carta que encaje, comes del mazo hasta que salga una del color vigente
+  o que coincida por número/símbolo; las comidas se quedan en tu mano y
+  la última, la jugable, la bajas o te la quedas y pasas. La mesa dice
+  cuántas comiste. Al apagarla se juega la **regla oficial** de Mattel:
+  robar solo 1, bajarla si sirve y si no, pasa el turno. Aplica a
+  clásico, packs y mentiroso; en Sin piedad siempre se come hasta
+  jugable. Ante un castigo no se come hasta jugable: apilas o robas el
+  acumulado. Reversa con 2 jugadores actúa como Salta.
 - Terminar con +2/+4: el siguiente roba el castigo y luego puntos
   (número su valor, acción 20, comodín 50). Marcador acumulado y revancha.
-- Sin bots y sin límite de turno. Desconectado: reconecta con su link;
-  el anfitrión puede expulsarlo y la partida sigue.
+- Sin bots y sin límite de turno. **Salir al menú (botón 🏠 Menú),
+  cerrar la pestaña o desconectarse no pierde el asiento**: se regresa
+  con el mismo link/código y se recupera el lugar y la mano, en lobby
+  y en partida. Si quien sale es el anfitrión, otro jugador conectado
+  queda de **anfitrión interino** (configura, inicia, revancha) y el
+  dueño recupera el rol al volver; el interino no puede expulsar al
+  dueño. Solo la expulsión por el anfitrión (su token ya no puede
+  volver) o que la sala expire (30 min sin nadie conectado / 2 h de
+  inactividad) impiden el regreso. El menú inicial ofrece «Volver a tu
+  sala» con el asiento guardado.
 - Servidor autoritativo: cada cliente solo recibe sus propias cartas.
 
 ## Fases 2-4: packs y modos (se activan en el lobby)
@@ -151,16 +173,52 @@ la cadena suma cartas extra.
 ### 🤫 Modo mentiroso/sucio
 En tu turno puedes bajar cualquier carta **boca abajo** anunciando qué es
 (número, salta, reversa, +2, comodín o +4; el anuncio debe encajar con la
-mesa). El efecto anunciado se aplica y los demás pueden gritar
-**¡MENTIRA!** antes de que el siguiente complete su jugada: si mintiste,
-robas 4 y el efecto se cancela; si decías verdad, el acusador roba 4; si
-nadie reta, la jugada vale como anunciada. El servidor conoce la carta
-real y ningún cliente la recibe hasta revelarse.
+mesa: color vigente, mismo número/símbolo que la de arriba, o comodín).
+El efecto anunciado se aplica de inmediato. **Cualquiera menos quien bajó**
+puede gritar **¡MENTIRA!** hasta que el siguiente complete su jugada
+(jugar, robar o pasar); no hay reloj, como pidió la familia. La mesa
+muestra la ventana abierta y hasta cuándo dura.
+
+- Si mintió: roba 4, el efecto anunciado se cancela y la mesa queda como
+  la carta real (su color; si era comodín, vuelve el color de antes del
+  farol). El turno regresa a quien le tocaba (al saltado, al de la reversa
+  o a la víctima del castigo). Si ya había un castigo antes del farol, el
+  mentiroso lo sigue enfrentando él: no se lo salta mintiendo.
+- Si decía verdad: el acusador roba 4 y el efecto anunciado se queda.
+  Anunciar comodín con la carta de intercambiar manos cuenta como verdad.
+- Si nadie reta: la jugada vale como anunciada y **la carta nunca se
+  revela**; mientras siga arriba del descarte se coincide contra el
+  anuncio, no contra la carta real. El historial corto de la mesa recuerda
+  el último farol y cómo terminó.
+- Última carta boca abajo: la victoria espera la ventana. Si nadie reta
+  antes de que el siguiente juegue, gana la ronda; con castigo anunciado,
+  primero se cobra el castigo. Si lo retan y mintió, roba 4 y sigue.
+- Ante un castigo solo se anuncia +2 o comodín +4 que alcance a apilar.
+  Tras robar, solo la carta robada puede bajar, también boca abajo. En
+  cadena speed no hay faroles. Al robar sin castigo rige la regla de la
+  casa (comer hasta jugable, o solo 1 si se apagó) y tras comer solo la
+  última carta puede bajar, también boca abajo. Se combina con los
+  packs; es excluyente
+  con Sin piedad. Ayuda de reglas dentro del juego (❓ en lobby y mesa).
+  El servidor conoce la carta real y ningún cliente la recibe hasta el reto.
 
 ### 💀 Modo Sin piedad (No Mercy)
-Castigos comodín +6 y +10 apilables, el **7** intercambia tu mano con quien
-elijas, el **0** pasa todas las manos en dirección, al robar sigues robando
-hasta que salga una jugable, y con **25 cartas en mano quedas eliminado**
-(tu mano vuelve al mazo). Gana quien se quede sin cartas o el último en pie.
+Castigos comodín **+6 y +10** apilables solo con igual o mayor (+10 solo
+con +10; con pack Stack, la familia stack apila siempre, como en el
+apilado unificado). El **7** intercambia tu mano completa con quien
+elijas y el **0** pasa todas las manos en la dirección del juego. Al
+robar sin castigo sigues robando hasta que salga una jugable (las demás
+se quedan en tu mano; la jugable puedes bajarla o pasar). Con **25 cartas
+en mano quedas eliminado** 💀 —aunque la carta que te llevó a 25 fuera
+jugable— y tu mano se baraja de vuelta al mazo; el medidor de peligro
+(verde/amarillo/rojo hacia 25) avisa en cada jugador. Gana quien se quede
+sin cartas o el último en pie; los puntos cuentan solo las manos vivas.
+
+Decisiones de borde: si tu última carta es un **7** o un **0**, la mano
+vacía pasa a otra persona y **gana esa persona**. Quien roba un castigo y
+se elimina con un ganador en espera igual deja contar los puntos. Si el
+mazo se agota y todo está en manos, el color vigente **rota solo** cada
+vez que alguien no puede robar, para que la ronda no se trabe. Ayuda de
+reglas dentro del juego (❓ en lobby y mesa).
 
 Puntos: carta de pack de color 20; comodines de pack y +6/+10 valen 50.

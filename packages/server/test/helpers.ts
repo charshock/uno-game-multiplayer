@@ -10,6 +10,7 @@ export interface RoomView {
   code: string;
   status: 'lobby' | 'playing' | 'roundEnd';
   hostId: string | null;
+  ownerHostId: string | null;
   youId: string;
   config: GameConfig;
   players: {
@@ -18,6 +19,7 @@ export interface RoomView {
     avatar: string;
     connected: boolean;
     isHost: boolean;
+    isOwnerHost: boolean;
     cardCount: number;
     eliminated: boolean;
     score: number;
@@ -26,7 +28,15 @@ export interface RoomView {
     yourHand: Card[];
     topCard: Card;
     topCardFaceDown: boolean;
-    liarPending: { playerId: string; announced: AnnouncedCard } | null;
+    liarPending: { playerId: string; announced: AnnouncedCard; isLastCard: boolean } | null;
+    lastLiar: {
+      playerId: string;
+      challengerId: string | null;
+      announced: AnnouncedCard;
+      card: Card | null;
+      lied: boolean | null;
+      outcome: 'lie' | 'truth' | 'unchallenged';
+    } | null;
     speedRemaining: number;
     currentColor: GameState['currentColor'];
     turnPlayerId: string | null;
@@ -35,6 +45,7 @@ export interface RoomView {
     pendingKind: GameState['pendingKind'];
     phase: GameState['phase'];
     drawnCardId: string | null;
+    drawnCount: number;
     legalCardIds: string[];
     canDraw: boolean;
     canPass: boolean;

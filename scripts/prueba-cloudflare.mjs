@@ -237,6 +237,7 @@ check('se jugaron movimientos reales', moves >= 8, `${moves} movimientos`);
 check('boca abajo + reto completados', faceDownDone && challengeDone);
 
 // --- Desconexión y reconexión recuperando la misma mano ---
+await sleep(400); // que todas las vistas se pongan al día antes de comparar
 const victim = guests[2];
 const handBefore = victim.view.game.yourHand.map((c) => c.id).sort().join(',');
 victim.close();

@@ -26,6 +26,7 @@ function cfg(partial: Partial<GameConfig> = {}): GameConfig {
   return {
     packs: { ...DEFAULT_CONFIG.packs, ...(partial.packs ?? {}) },
     modes: { ...DEFAULT_CONFIG.modes, ...(partial.modes ?? {}) },
+    houseRules: { ...DEFAULT_CONFIG.houseRules, ...(partial.houseRules ?? {}) },
     handSize: partial.handSize ?? 7,
   };
 }

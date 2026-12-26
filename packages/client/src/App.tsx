@@ -3,7 +3,7 @@ import { UnaTransport } from './transport';
 import { motion, AnimatePresence } from 'motion/react';
 import type { Card, CardKind, Color } from '@una/engine';
 import { GAME_NAME, GAME_TAGLINE } from './config';
-import type { Announcement, ChatMessage, GameEventMsg, GameView, ModesConfig, PacksConfig, RoomView } from './types';
+import type { Announcement, ChatMessage, GameEventMsg, GameView, HouseRulesConfig, ModesConfig, PacksConfig, RoomView } from './types';
 
 const AVATARS = ['🦊', '🐼', '🦁', '🐸', '🦄', '🐙', '🦉', '🐯', '🦖', '🐰', '🤖', '👽'];
 const QUICK_EMOJIS = ['😂', '😱', '🔥', '👏', '😈', '🥳', '💀', '❤️', '🎉', '🙈'];
@@ -11,6 +11,59 @@ const COLOR_NAMES: Record<Color, string> = { red: 'ROJO', yellow: 'AMARILLO', gr
 const COLOR_HEX: Record<Color, string> = { red: '#e84118', yellow: '#f39c12', green: '#079992', blue: '#1e3791' };
 
 interface Session { code: string; playerId: string; token: string; name: string; avatar: string }
+
+/**
+ * Sesiones guardadas por código de sala: salir al menú o cerrar la
+ * pestaña no pierde el asiento; al volver con el link/código se manda
+ * el token y se recupera el mismo lugar (y la mano). Se guarda un mapa
+ * para poder crear otra sala y aún así regresar a la anterior.
+ */
+function loadSessions(): Record<string, Session> {
+  try {
+    const raw = localStorage.getItem('una-sessions');
+    const parsed = raw ? JSON.parse(raw) as Record<string, Session> : {};
+    const sessions: Record<string, Session> = {};
+    for (const [code, session] of Object.entries(parsed)) {
+      if (session && session.code && session.token) sessions[code.toUpperCase()] = session;
+    }
+    // Migración de la sesión única de versiones anteriores.
+    const legacyRaw = localStorage.getItem('una-session');
+    if (legacyRaw) {
+      const legacy = JSON.parse(legacyRaw) as Session;
+      if (legacy?.code && legacy?.token && !sessions[legacy.code.toUpperCase()]) {
+        sessions[legacy.code.toUpperCase()] = legacy;
+      }
+    }
+    return sessions;
+  } catch {
+    return {};
+  }
+}
+
+function sessionFor(code: string): Session | null {
+  return loadSessions()[code.trim().toUpperCase()] ?? null;
+}
+
+function saveSession(session: Session): void {
+  try {
+    const sessions = loadSessions();
+    sessions[session.code.toUpperCase()] = session;
+    localStorage.setItem('una-sessions', JSON.stringify(sessions));
+    localStorage.setItem('una-session', JSON.stringify(session));
+  } catch { /* almacenamiento no disponible */ }
+}
+
+function latestSession(): Session | null {
+  try {
+    const raw = localStorage.getItem('una-session');
+    if (raw) {
+      const session = JSON.parse(raw) as Session;
+      if (session?.code && session?.token) return session;
+    }
+  } catch { /* se ignora */ }
+  const sessions = Object.values(loadSessions());
+  return sessions[sessions.length - 1] ?? null;
+}
 interface Toast { id: number; text: string }
 interface FloatEmoji { id: number; emoji: string; left: number }
 
@@ -105,7 +158,9 @@ function cardPack(card: Card): { cls: string; badge: string } | null {
 function GameCard({ card, size = '', className = '', style, onClick }: {
   card: Card; size?: string; className?: string; style?: React.CSSProperties; onClick?: () => void;
 }) {
-  const colorClass = card.color ? `card-${card.color}` : 'card-wild';
+  const colorClass = card.kind === 'draw6' || card.kind === 'draw10'
+    ? 'card-nomercy-wild'
+    : card.color ? `card-${card.color}` : 'card-wild';
   const symbol = cardSymbol(card);
   const label = cardLabel(card);
   const pack = cardPack(card);
@@ -171,6 +226,76 @@ function defaultAnnouncement(game: GameView): Announcement {
   return { color: game.currentColor, kind: 'number', value: 5 };
 }
 
+/** Medidor de peligro Sin piedad: verde tranquilo, amarillo ojo, rojo a morir. */
+function DangerMeter({ count }: { count: number }) {
+  const pct = Math.min(100, (count / 25) * 100);
+  const level = count >= 20 ? 'red' : count >= 15 ? 'yellow' : 'green';
+  return (
+    <span className="danger-meter" role="img" aria-label={`${count} de 25 cartas`}>
+      <span className={`danger-fill ${level}`} style={{ width: `${pct}%` }} />
+      <span className="danger-label">{count}/25</span>
+    </span>
+  );
+}
+
+/**
+ * ¿El anuncio encaja con la mesa? Espejo amable de la validación del
+ * servidor, para marcar en el selector lo que no se puede anunciar.
+ */
+function announcementLegal(game: GameView, a: Announcement): boolean {
+  if (!a.color) return false;
+  if (game.pendingDraw > 0) {
+    const last = game.pendingKind === 'wild4' ? 4 : game.pendingKind === 'stack' ? 1 : 2;
+    const value = a.kind === 'draw2' ? 2 : a.kind === 'wild4' ? 4 : 0;
+    return value > 0 && value >= last;
+  }
+  if (a.kind === 'wild' || a.kind === 'wild4') return true;
+  if (a.color === game.currentColor) return true;
+  const topKind: CardKind = game.liarPending?.announced.kind ?? game.topCard.kind;
+  const topValue = game.liarPending?.announced.value ?? game.topCard.value;
+  if (a.kind === 'number' && topKind === 'number') return a.value === topValue;
+  return a.kind === topKind && a.kind !== 'number';
+}
+
+const MODE_HELP: Record<keyof ModesConfig | 'house', { title: string; lines: string[] }> = {
+  liar: {
+    title: '🤫 Modo mentiroso',
+    lines: [
+      'En tu turno toca cualquier carta y elige bajarla boca abajo anunciando qué es: número, salta, reversa, +2, comodín o comodín +4.',
+      'El anuncio tiene que encajar con la mesa (color vigente, mismo número o símbolo, o comodín). La carta real puede ser otra cosa… 🤥',
+      'El efecto anunciado se aplica de inmediato, como si fuera esa carta.',
+      'Cualquiera menos quien bajó puede gritar ¡MENTIRA! hasta que el siguiente complete su jugada. Sin reloj: la ventana cierra al jugar, robar o pasar.',
+      'Si mintió: roba 4, el efecto se cancela y la mesa queda como la carta real. Si decía verdad: el acusador roba 4.',
+      'Si nadie reta, la jugada vale como anunciada y la carta nunca se revela.',
+      '¿Tu última carta boca abajo? Tu victoria espera: si nadie reta antes de que el siguiente juegue, ganas la ronda.',
+      'Ante un castigo solo puedes anunciar +2 o comodín +4 que alcance a apilar.',
+      'Al robar sin castigo rige la regla de la casa: comes hasta que salga jugable (o solo 1 si el anfitrión la apagó); tras comer, solo la última carta puede bajar, también boca abajo.',
+    ],
+  },
+  house: {
+    title: '🏠 Reglas de la casa',
+    lines: [
+      '🍽️ Comer hasta que salga jugable (como en casa): si no tienes carta que encaje, tocas el mazo y sigues comiendo hasta que salga una del color vigente o que coincida por número/símbolo (los comodines siempre encajan).',
+      'Las cartas que comiste se quedan en tu mano. La última, la jugable, puedes bajarla en ese momento o quedártela y pasar.',
+      'Si el anfitrión apaga el interruptor en el lobby, se juega con la regla oficial: robar solo 1 carta, bajarla si sirve y si no, pasa el turno.',
+      'En Sin piedad siempre se come hasta que salga jugable, con el interruptor como esté.',
+      'Ante un castigo (+2, +4, +6, +10…) no se come hasta jugable: apilas si puedes o robas todo el acumulado.',
+      'Salir al menú o cerrar la pestaña no te saca de la sala: tu asiento y tu mano quedan guardados y regresas con el mismo link o código.',
+    ],
+  },
+  noMercy: {
+    title: '💀 Sin piedad',
+    lines: [
+      'Castigos comodín +6 y +10: se apilan solo con igual o mayor (+10 solo con +10). Quien no apila roba todo el acumulado.',
+      'El 7 intercambia tu mano completa con quien elijas. El 0 pasa todas las manos en la dirección del juego.',
+      'Al robar sin castigo, sigues robando hasta que salga una carta jugable; las demás se quedan en tu mano.',
+      'Con 25 cartas en mano quedas eliminado 💀 y tu mano vuelve al mazo. El medidor te avisa: verde, amarillo y rojo.',
+      'Gana quien se quede sin cartas o el último en pie. Ojo: si tu última carta es un 7 o un 0, la mano vacía pasa a otro… ¡y gana esa persona!',
+      'Si el mazo se agota, el color vigente rota solo para que la ronda no se trabe.',
+    ],
+  },
+};
+
 /**
  * ¿Se puede bajar normal (de cara)? legalCardIds ya dice qué tocar; en modo
  * mentiroso incluye también el farol, así que aquí se distingue la bajada
@@ -221,7 +346,8 @@ function Logo({ big = false }: { big?: boolean }) {
 function useSounds(enabled: boolean) {
   const ctxRef = useRef<AudioContext | null>(null);
   return useCallback((kind: 'pop' | 'draw' | 'penalty' | 'uno' | 'win' | 'chat'
-    | 'shh' | 'lie' | 'truth' | 'eliminated' | 'swap' | 'speed' | 'return') => {
+    | 'shh' | 'lie' | 'truth' | 'eliminated' | 'swap' | 'speed' | 'return'
+    | 'danger' | 'flip' | 'passHands' | 'accepted') => {
     if (!enabled) return;
     try {
       ctxRef.current ??= new AudioContext();
@@ -233,12 +359,14 @@ function useSounds(enabled: boolean) {
         shh: [1568, 1175], lie: [740, 587, 466, 370], truth: [523, 659, 784],
         eliminated: [392, 330, 262, 196], swap: [440, 660, 440],
         speed: [784, 988, 1175, 1568], return: [988, 740, 1175],
+        danger: [196, 196, 147], flip: [880, 1320], passHands: [587, 740, 880, 740],
+        accepted: [659, 587],
       };
       const step = kind === 'speed' ? 0.055 : 0.09;
       notes[kind].forEach((freq, i) => {
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
-        osc.type = kind === 'penalty' || kind === 'lie' || kind === 'eliminated' ? 'sawtooth' : 'triangle';
+        osc.type = kind === 'penalty' || kind === 'lie' || kind === 'eliminated' || kind === 'danger' ? 'sawtooth' : 'triangle';
         osc.frequency.value = freq;
         const t = ctx.currentTime + i * step;
         gain.gain.setValueAtTime(0.12, t);
@@ -270,7 +398,11 @@ export default function App() {
   const [unoBanner, setUnoBanner] = useState<string | null>(null);
   const [liarReveal, setLiarReveal] = useState<LiarReveal | null>(null);
   const liarRevealTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [helpMode, setHelpMode] = useState<keyof ModesConfig | 'house' | null>(null);
+  const [eliminatedBanner, setEliminatedBanner] = useState<string | null>(null);
+  const [passBanner, setPassBanner] = useState<string | null>(null);
   const [flashKey, setFlashKey] = useState(0);
+  const [savedSession, setSavedSession] = useState<Session | null>(() => latestSession());
   const chatEndRef = useRef<HTMLDivElement>(null);
   const playSound = useSounds(soundOn);
   const viewRef = useRef<RoomView | null>(null);
@@ -307,8 +439,18 @@ export default function App() {
     });
     socket.on('game:events', (events: GameEventMsg[]) => {
       for (const ev of events) {
-        if (ev.type === 'cardPlayed') playSoundRef.current('pop');
-        if (ev.type === 'drewCards') playSoundRef.current(ev.penalty ? 'penalty' : 'draw');
+        if (ev.type === 'cardPlayed') {
+          playSoundRef.current(
+            ev.card.kind === 'draw6' || ev.card.kind === 'draw10' ? 'danger' : 'pop',
+          );
+          if (ev.card.kind === 'draw6' || ev.card.kind === 'draw10') spawnFloat('💀');
+        }
+        if (ev.type === 'drewCards') {
+          playSoundRef.current(ev.penalty ? 'penalty' : 'draw');
+          if (!ev.penalty && ev.count > 1) {
+            toast(`🍽️ ${playerName(ev.playerId)} comió ${ev.count} cartas hasta que salió una jugable`);
+          }
+        }
         if (ev.type === 'colorChanged') setFlashKey((k) => k + 1);
         if (ev.type === 'unoCalled') {
           playSoundRef.current('uno');
@@ -331,25 +473,38 @@ export default function App() {
           toast(`🤫 ${playerName(ev.playerId)} bajó boca abajo… dice que es ${announcedLabel(ev.announced)}`);
         }
         if (ev.type === 'liarRevealed') {
-          playSoundRef.current(ev.lied ? 'lie' : 'truth');
+          playSoundRef.current('flip');
+          setTimeout(() => playSoundRef.current(ev.lied ? 'lie' : 'truth'), 220);
           spawnFloat(ev.lied ? '😱' : '😇');
           setLiarReveal({ playerId: ev.playerId, challengerId: ev.challengerId, card: ev.card, lied: ev.lied });
           if (liarRevealTimer.current) clearTimeout(liarRevealTimer.current);
-          liarRevealTimer.current = setTimeout(() => setLiarReveal(null), 3000);
+          liarRevealTimer.current = setTimeout(() => setLiarReveal(null), 3800);
           toast(ev.lied
-            ? `😱 ¡MENTIRA! ${playerName(ev.playerId)} había bajado otra cosa`
-            : `😇 ¡Era verdad! ${playerName(ev.challengerId)} retó y perdió`);
+            ? `😱 ¡MENTIRA! ${playerName(ev.playerId)} había bajado otra cosa: roba 4`
+            : `😇 ¡Era verdad! ${playerName(ev.challengerId)} retó y roba 4`);
+        }
+        if (ev.type === 'liarAccepted') {
+          playSoundRef.current('accepted');
+          toast(`🤫 Nadie retó a ${playerName(ev.playerId)}: vale su ${announcedLabel(ev.announced)}`);
+        }
+        if (ev.type === 'deckExhausted') {
+          playSoundRef.current('danger');
+          toast(`🃏 ¡Mazo agotado! El color rota a ${COLOR_NAMES[ev.color]}`);
         }
         // Sin piedad 💀
         if (ev.type === 'playerEliminated') {
           playSoundRef.current('eliminated');
           spawnFloat('💀');
+          setEliminatedBanner(playerName(ev.playerId));
+          setTimeout(() => setEliminatedBanner(null), 3000);
           toast(`💀 ¡${playerName(ev.playerId)} llegó a 25 cartas y quedó eliminado!`);
         }
         // Packs
         if (ev.type === 'handsPassed') {
-          playSoundRef.current('swap');
+          playSoundRef.current('passHands');
           spawnFloat('🙌');
+          setPassBanner(ev.direction === 1 ? '➡️' : '⬅️');
+          setTimeout(() => setPassBanner(null), 1800);
           toast(`🙌 ¡Todas las manos pasan ${ev.direction === 1 ? 'a la derecha ➡️' : 'a la izquierda ⬅️'}!`);
         }
         if (ev.type === 'cardSwapped') {
@@ -369,7 +524,10 @@ export default function App() {
       }
     });
     socket.on('room:kicked', (payload: { error: string }) => {
-      localStorage.removeItem('una-session');
+      // La sesión se conserva en el mapa: si intenta volver con el
+      // código, el servidor rechaza su token expulsado.
+      if (viewRef.current) setJoinCode(viewRef.current.code);
+      setSavedSession(null);
       setView(null);
       history.replaceState(null, '', '/');
       toast(payload.error);
@@ -378,18 +536,13 @@ export default function App() {
 
     // Reconexión automática si venimos de un link con sesión guardada
     let cancelled = false;
-    const raw = localStorage.getItem('una-session');
     const pathCode = location.pathname.match(/\/sala\/([A-Za-z0-9]+)/)?.[1]?.toUpperCase();
-    if (raw && pathCode) {
-      try {
-        const session = JSON.parse(raw) as Session;
-        if (session.code === pathCode) {
-          void socket.emitAck('room:join', { code: pathCode, name: session.name, avatar: session.avatar, token: session.token })
-            .then((res) => {
-              if (!cancelled && !res.ok) toast(res.error ?? 'No se pudo volver a la sala');
-            });
-        }
-      } catch { /* sesión corrupta, se ignora */ }
+    const session = pathCode ? sessionFor(pathCode) : null;
+    if (pathCode && session) {
+      void socket.emitAck('room:join', { code: pathCode, name: session.name, avatar: session.avatar, token: session.token })
+        .then((res) => {
+          if (!cancelled && !res.ok) toast(res.error ?? 'No se pudo volver a la sala');
+        });
     }
     return () => { cancelled = true; socket.disconnect(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -414,24 +567,55 @@ export default function App() {
     return socketRef.current.emitAck(event, payload);
   }, []);
 
-  async function enterRoom(mode: 'create' | 'join') {
+  async function enterRoom(mode: 'create' | 'join', codeOverride?: string) {
     const cleanName = name.trim();
     if (!cleanName) { toast('Escribe tu nombre primero 😊'); return; }
-    if (mode === 'join' && joinCode.trim().length < 4) { toast('Escribe el código de la sala'); return; }
+    const code = (codeOverride ?? joinCode).trim().toUpperCase();
+    if (mode === 'join' && code.length < 4) { toast('Escribe el código de la sala'); return; }
     setBusy(true);
     localStorage.setItem('una-name', cleanName);
     localStorage.setItem('una-avatar', avatar);
+    // Si ya teníamos asiento en esa sala, el token lo recupera (misma
+    // mano y, si éramos el anfitrión, el rol de vuelta).
+    const saved = mode === 'join' ? sessionFor(code) : null;
     const res = mode === 'create'
       ? await emitAck('room:create', { name: cleanName, avatar })
-      : await emitAck('room:join', { code: joinCode.trim().toUpperCase(), name: cleanName, avatar });
+      : await emitAck('room:join', {
+          code, name: cleanName, avatar,
+          ...(saved ? { token: saved.token } : {}),
+        });
     setBusy(false);
     if (!res.ok || !res.code || !res.playerId || !res.token) {
       toast(res.error ?? 'Algo salió mal, inténtalo otra vez');
       return;
     }
     const session: Session = { code: res.code, playerId: res.playerId, token: res.token, name: cleanName, avatar };
-    localStorage.setItem('una-session', JSON.stringify(session));
+    saveSession(session);
+    setSavedSession(session);
     history.replaceState(null, '', `/sala/${res.code}`);
+  }
+
+  /** Volver al menú inicial sin perder el asiento en la sala. */
+  async function goHome() {
+    if (!view) return;
+    if (view.status === 'playing'
+      && !confirm('¿Volver al menú inicial? Tu asiento y tu mano quedan guardados: regresas con el mismo link o código.')) {
+      return;
+    }
+    const code = view.code;
+    const session = sessionFor(code);
+    const res = await emitAck('room:leave', {});
+    if (!res.ok) {
+      toast(res.error ?? 'No se pudo salir de la sala');
+      return;
+    }
+    setPicker(null);
+    setChatOpen(false);
+    setView(null);
+    setJoinCode(code);
+    if (session) setSavedSession(session);
+    history.replaceState(null, '', '/');
+    toast(`🏠 Saliste al menú. Tu asiento en la sala ${code} queda guardado`);
   }
 
   async function act(payload: Record<string, unknown>) {
@@ -441,7 +625,7 @@ export default function App() {
   }
 
   /** Solo el anfitrión en el lobby; mentiroso y Sin piedad se excluyen. */
-  async function configure(patch: { packs?: PacksConfig; modes?: ModesConfig }) {
+  async function configure(patch: { packs?: PacksConfig; modes?: ModesConfig; houseRules?: HouseRulesConfig }) {
     const res = await emitAck('room:configure', patch);
     if (!res.ok) toast(res.error ?? 'No se pudo cambiar la configuración');
   }
@@ -449,6 +633,13 @@ export default function App() {
   function togglePack(key: keyof PacksConfig) {
     if (!view || !isHost) return;
     void configure({ packs: { ...view.config.packs, [key]: !view.config.packs[key] } });
+  }
+
+  function toggleDrawRule() {
+    if (!view || !isHost || modes.noMercy) return;
+    void configure({
+      houseRules: { drawUntilPlayable: !houseRules.drawUntilPlayable },
+    });
   }
 
   function toggleMode(key: keyof ModesConfig) {
@@ -581,14 +772,20 @@ export default function App() {
 
   const packs: PacksConfig = view?.config.packs ?? { stack: false, swap: false, reverse: false, speed: false };
   const modes: ModesConfig = view?.config.modes ?? { liar: false, noMercy: false };
+  const houseRules: HouseRulesConfig = view?.config.houseRules ?? { drawUntilPlayable: true };
+  const drawUntilPlayable = modes.noMercy || houseRules.drawUntilPlayable;
   const activeChips = [
     ...PACK_DEFS.filter((d) => packs[d.key]).map((d) => ({ emoji: d.emoji, name: d.name, cls: `chip-${d.key}` })),
     ...MODE_DEFS.filter((d) => modes[d.key]).map((d) => ({ emoji: d.emoji, name: d.name, cls: `chip-${d.key}` })),
+    ...(drawUntilPlayable && !modes.noMercy
+      ? [{ emoji: '🍽️', name: 'Comer hasta jugable', cls: 'chip-classic' }]
+      : []),
   ];
   const speedRemaining = game?.speedRemaining ?? 0;
   const liarPending = game?.liarPending ?? null;
   const topFaceDown = game?.topCardFaceDown ?? false;
-  const canChallenge = view?.status === 'playing' && !!liarPending && liarPending.playerId !== view.youId;
+  const canChallenge = view?.status === 'playing' && !!liarPending
+    && liarPending.playerId !== view.youId && !me?.eliminated;
   const turnPlayerName = view?.players.find((p) => p.id === game?.turnPlayerId)?.name ?? '…';
 
   const confetti = useMemo(
@@ -631,6 +828,15 @@ export default function App() {
               ))}
             </div>
           </div>
+          {savedSession && (
+            <button className="btn-ghost w-full text-lg !border-amber-300/70" disabled={busy}
+              onClick={() => void enterRoom('join', savedSession.code)}>
+              ↩️ Volver a tu sala {savedSession.code}
+              <span className="block text-xs font-bold text-white/65">
+                Tu asiento{savedSession.name ? ` de ${savedSession.name}` : ''} sigue guardado
+              </span>
+            </button>
+          )}
           <button className="btn-gold w-full text-xl" disabled={busy} onClick={() => void enterRoom('create')}>
             🎉 Crear sala nueva
           </button>
@@ -664,10 +870,10 @@ export default function App() {
   return (
     <div className="confetti-bg min-h-full flex flex-col relative overflow-hidden">
       {/* Encabezado */}
-      <header className="relative z-20 flex items-center gap-2 px-3 sm:px-5 py-3">
-        <Logo />
+      <header className="relative z-20 flex items-center gap-1.5 sm:gap-2 px-3 sm:px-5 py-3">
+        <div className="hidden min-[430px]:block"><Logo /></div>
         <button onClick={() => void shareLink()}
-          className="ml-1 bg-white/10 border border-white/25 rounded-full px-3 py-1.5 font-black tracking-widest hover:bg-white/20 transition whitespace-nowrap text-sm sm:text-base">
+          className="bg-white/10 border border-white/25 rounded-full px-2.5 sm:px-3 py-1.5 font-black tracking-widest hover:bg-white/20 transition whitespace-nowrap text-sm sm:text-base">
           <span className="hidden sm:inline">Sala </span>{view.code} 🔗
         </button>
         {game && (
@@ -676,6 +882,15 @@ export default function App() {
           </span>
         )}
         <div className="ml-auto flex gap-2">
+          <button className="btn-ghost !px-2.5 sm:!px-3 !py-2 whitespace-nowrap" onClick={() => void goHome()}
+            aria-label="Volver al menú inicial" title="Volver al menú inicial (tu asiento queda guardado)">
+            🏠 Menú
+          </button>
+          <button className="btn-ghost !px-3 !py-2"
+            onClick={() => setHelpMode(modes.liar ? 'liar' : modes.noMercy ? 'noMercy' : 'house')}
+            aria-label="Reglas del juego">
+            ❓
+          </button>
           <button className="btn-ghost !px-3 !py-2" onClick={() => setSoundOn((s) => !s)} aria-label="Sonido">
             {soundOn ? '🔊' : '🔇'}
           </button>
@@ -712,9 +927,15 @@ export default function App() {
                   <span className="player-avatar">{p.avatar}</span>
                   <span className="font-black mt-1 max-w-[110px] truncate">{p.name}</span>
                   <span className="text-xs font-bold text-white/65">
-                    {p.isHost ? '👑 Anfitrión' : p.connected ? 'Listo ✅' : 'Desconectado 💤'}
+                    {p.isOwnerHost && p.connected
+                      ? '👑 Anfitrión'
+                      : p.isOwnerHost
+                        ? '👑 Anfitrión (fuera, su asiento sigue)'
+                        : p.isHost
+                          ? '👑 Anfitrión interino'
+                          : p.connected ? 'Listo ✅' : 'Desconectado 💤'}
                   </span>
-                  {isHost && p.id !== view.youId && (
+                  {isHost && p.id !== view.youId && !p.isOwnerHost && (
                     <button className="absolute top-1.5 right-2 text-white/60 hover:text-red-300 font-black"
                       title={`Sacar a ${p.name}`}
                       onClick={() => void emitAck('host:kick', { targetId: p.id }).then((r) => { if (!r.ok) toast(r.error ?? 'No se pudo'); })}>
@@ -777,9 +998,41 @@ export default function App() {
                 );
               })}
             </div>
+            <p className="font-black text-lg mt-5">🏠 Reglas de la casa</p>
+            <button type="button" role="switch" aria-checked={drawUntilPlayable}
+              disabled={!isHost || modes.noMercy}
+              onClick={toggleDrawRule}
+              className={`config-option w-full mt-2 ${drawUntilPlayable ? 'on' : ''} ${isHost && !modes.noMercy ? '' : 'locked'}`}>
+              <span className="text-3xl flex-none" aria-hidden>🍽️</span>
+              <span className="text-left min-w-0">
+                <span className="block font-black leading-tight">Comer hasta que salga jugable</span>
+                <span className="block text-xs font-semibold text-white/65 leading-snug">
+                  {modes.noMercy
+                    ? 'En Sin piedad siempre se come hasta que salga jugable 💀'
+                    : drawUntilPlayable
+                      ? 'Como en casa: sigues comiendo hasta que salga una que encaje; la última la bajas o te la quedas'
+                      : 'Regla oficial: robas solo 1 carta; si no sirve, pasa tu turno'}
+                </span>
+              </span>
+              <span className={`switch ${drawUntilPlayable ? 'on' : ''}`} aria-hidden><span className="knob" /></span>
+            </button>
+            <div className="mt-3 flex flex-wrap justify-center gap-2">
+              <button type="button" className="btn-ghost !py-2 !px-4 text-sm"
+                onClick={() => setHelpMode('house')}>
+                🏠 ¿Cómo se roba?
+              </button>
+              <button type="button" className="btn-ghost !py-2 !px-4 text-sm"
+                onClick={() => setHelpMode('liar')}>
+                🤫 ¿Cómo se juega Mentiroso?
+              </button>
+              <button type="button" className="btn-ghost !py-2 !px-4 text-sm"
+                onClick={() => setHelpMode('noMercy')}>
+                💀 ¿Cómo se juega Sin piedad?
+              </button>
+            </div>
             <p className="text-xs text-white/55 mt-3 font-semibold text-center">
               {activeChips.length === 0
-                ? '🏠 Clásico de siempre: apilar +2 y +4, como en casa.'
+                ? '🏠 Clásico de siempre: apilar +2 y +4, y robar solo 1 (regla oficial).'
                 : `🎉 Esta partida va con: ${activeChips.map((c) => `${c.emoji} ${c.name}`).join(' · ')}`}
             </p>
           </div>
@@ -810,12 +1063,15 @@ export default function App() {
             {opponents.map((p) => (
               <div key={p.id} className={`player-chip ${game.turnPlayerId === p.id && !p.eliminated ? 'turn' : ''} ${p.connected ? '' : 'offline'} ${p.eliminated ? 'eliminated' : ''} ${modes.noMercy && !p.eliminated && p.cardCount >= 20 ? 'danger' : ''}`}>
                 <span className="player-avatar">{p.eliminated ? '💀' : p.avatar}</span>
-                <span className={`font-black text-sm max-w-[84px] truncate ${p.eliminated ? 'line-through' : ''}`}>{p.name}</span>
+                <span className={`font-black text-sm max-w-[84px] truncate ${p.eliminated ? 'line-through' : ''}`}>
+                  {p.isHost ? '👑 ' : ''}{p.name}
+                </span>
                 {p.eliminated ? (
                   <span className="card-count !bg-red-950 !border-red-400">💀 eliminado</span>
                 ) : (
                   <span className={`card-count ${modes.noMercy && p.cardCount >= 20 ? 'danger-count' : ''}`}>🃏 {p.cardCount}</span>
                 )}
+                {modes.noMercy && !p.eliminated && <DangerMeter count={p.cardCount} />}
                 {modes.noMercy && !p.eliminated && p.cardCount >= 20 && (
                   <span className="text-[11px] font-black text-red-300 animate-pulse">
                     ⚠️ ¡a {Math.max(25 - p.cardCount, 0)} de morir!
@@ -828,7 +1084,7 @@ export default function App() {
                     {game.unoWindow.called ? '¡UNA!' : '¿UNA?'}
                   </span>
                 )}
-                {isHost && !p.connected && view.status === 'playing' && (
+                {isHost && !p.connected && !p.isOwnerHost && view.status === 'playing' && (
                   <button className="mt-1 text-[11px] font-black bg-red-500/80 hover:bg-red-500 rounded-full px-2 py-0.5"
                     onClick={() => {
                       if (confirm(`¿Sacar a ${p.name} de la partida?`)) {
@@ -850,10 +1106,14 @@ export default function App() {
                 className="relative group"
                 disabled={!game.canDraw}
                 onClick={() => void act({ type: 'drawCard' })}
-                aria-label="Robar carta"
+                aria-label={drawUntilPlayable ? 'Comer hasta que salga jugable' : 'Robar una carta'}
                 title={speedRemaining > 0
                   ? `Robar la diferencia: ${speedRemaining}`
-                  : game.pendingDraw > 0 ? `Robar ${game.pendingDraw}` : 'Robar una carta'}
+                  : game.pendingDraw > 0
+                    ? `Robar ${game.pendingDraw}`
+                    : drawUntilPlayable
+                      ? 'Comer hasta que salga una jugable 🍽️'
+                      : 'Robar una carta (regla oficial)'}
               >
                 <div className={`game-card card-back big ${game.canDraw ? 'ring-4 ring-amber-300 animate-pulse' : ''} ${speedRemaining > 0 && myTurn ? 'speed-draw' : ''} group-hover:-translate-y-1.5 transition-transform`}>
                   <span className="symbol">{speedRemaining > 0 && myTurn ? '⚡' : '1'}</span>
@@ -887,8 +1147,9 @@ export default function App() {
 
             <div className="min-h-12 flex flex-col items-center justify-center gap-2 pt-2">
               {game.pendingDraw > 0 && view.status === 'playing' && (
-                <div className="pending-badge" style={{ transform: `scale(${1 + Math.min(game.pendingDraw, 16) * 0.02})` }}>
-                  💥 Castigo acumulado: +{game.pendingDraw}
+                <div className={`pending-badge ${game.pendingDraw >= 10 ? 'huge' : ''}`}
+                  style={{ transform: `scale(${1 + Math.min(game.pendingDraw, 20) * 0.02})` }}>
+                  {game.pendingDraw >= 10 ? '💀💀' : '💥'} Castigo acumulado: +{game.pendingDraw}
                 </div>
               )}
               {speedRemaining > 0 && view.status === 'playing' && (
@@ -899,10 +1160,30 @@ export default function App() {
                 </div>
               )}
               {liarPending && view.status === 'playing' && (
-                <p className="font-black text-base sm:text-lg drop-shadow text-center">
-                  {liarPending.playerId === view.youId
-                    ? '🤫 Tu farol está en la mesa… que nadie rete 🙈'
-                    : `🤫 ${playerName(liarPending.playerId)} dice que bajó ${announcedLabel(liarPending.announced)}… ¿le crees?`}
+                <div className="text-center">
+                  <p className="font-black text-base sm:text-lg drop-shadow">
+                    {liarPending.playerId === view.youId
+                      ? '🤫 Tu farol está en la mesa… que nadie rete 🙈'
+                      : `🤫 ${playerName(liarPending.playerId)} dice que bajó ${announcedLabel(liarPending.announced)}… ¿le crees?`}
+                  </p>
+                  <p className="challenge-window">
+                    ⏳ Ventana de reto abierta: cualquiera menos {playerName(liarPending.playerId)} puede
+                    gritar ¡MENTIRA! hasta que {turnPlayerName} complete su jugada
+                    {liarPending.isLastCard
+                      ? game.pendingDraw > 0
+                        ? ' · ¡es su última carta: si nadie reta, se cobra el castigo y gana!'
+                        : ' · ¡es su última carta: si nadie reta, gana la ronda!'
+                      : ''}
+                  </p>
+                </div>
+              )}
+              {!liarPending && game.lastLiar && modes.liar && view.status === 'playing' && (
+                <p className="last-liar">
+                  {game.lastLiar.outcome === 'unchallenged'
+                    ? `🤫 Último farol: ${playerName(game.lastLiar.playerId)} anunció ${announcedLabel(game.lastLiar.announced)} y nadie retó`
+                    : game.lastLiar.outcome === 'lie'
+                      ? `😱 Último farol: ${playerName(game.lastLiar.playerId)} mintió y ${playerName(game.lastLiar.challengerId ?? '')} lo cachó`
+                      : `😇 Último farol: ${playerName(game.lastLiar.playerId)} decía la verdad`}
                 </p>
               )}
               {game.pendingDraw === 0 && speedRemaining === 0 && !liarPending && (
@@ -913,7 +1194,9 @@ export default function App() {
                       ? '💀 Quedaste eliminado… a echar porras'
                       : myTurn
                         ? game.phase === 'awaitingDrawPlay'
-                          ? '👆 Baja la que robaste o pasa'
+                          ? game.drawnCount > 1
+                            ? `🍽️ Comiste ${game.drawnCount} cartas: baja la última o quédatela`
+                            : '👆 Baja la que robaste o quédatela'
                           : '⭐ ¡Es tu turno!'
                         : `Turno de ${turnPlayerName}`}
                 </p>
@@ -939,7 +1222,9 @@ export default function App() {
               </button>
             )}
             {myTurn && game.canPass && (
-              <button className="btn-ghost" onClick={() => void act({ type: 'passAfterDraw' })}>Pasar ⏭️</button>
+              <button className="btn-ghost" onClick={() => void act({ type: 'passAfterDraw' })}>
+                Quedármela y pasar ⏭️
+              </button>
             )}
             {myTurn && speedRemaining > 0 && (
               <span className="font-bold text-amber-200">
@@ -949,8 +1234,14 @@ export default function App() {
             {myTurn && speedRemaining === 0 && game.canDraw && game.pendingDraw === 0 && (
               <span className="font-bold text-white/75">
                 {modes.liar
-                  ? '🤫 Toca cualquier carta: bájala normal o boca abajo anunciando lo que quieras'
-                  : 'Toca una carta brillante o roba del mazo 👆'}
+                  ? drawUntilPlayable
+                    ? '🤫 Toca cualquier carta, o come del mazo hasta que salga jugable 🍽️'
+                    : '🤫 Toca cualquier carta: bájala normal o boca abajo anunciando lo que quieras'
+                  : modes.noMercy
+                    ? '💀 Baja una brillante o roba… y roba hasta que salga jugable'
+                    : drawUntilPlayable
+                      ? 'Toca una carta brillante o come del mazo hasta que salga jugable 🍽️'
+                      : 'Toca una carta brillante o roba 1 del mazo 👆'}
               </span>
             )}
             {myTurn && game.pendingDraw > 0 && (
@@ -980,6 +1271,7 @@ export default function App() {
               </span>
               <span className="text-amber-200 text-sm">{me?.score} pts</span>
               {me?.eliminated && <span className="text-red-300 text-sm">💀 eliminado de esta ronda</span>}
+              {modes.noMercy && !me?.eliminated && <DangerMeter count={game.yourHand.length} />}
               {modes.noMercy && !me?.eliminated && game.yourHand.length >= 20 && (
                 <span className="text-red-300 text-sm animate-pulse">
                   ⚠️ ¡Con 25 cartas mueres! Te faltan {Math.max(25 - game.yourHand.length, 0)}
@@ -1032,15 +1324,74 @@ export default function App() {
                 {liarReveal.lied ? '😱 ¡ERA MENTIRA!' : '😇 ¡ERA VERDAD!'}
               </div>
               <div className="mt-3 flex items-center justify-center gap-4">
-                <div className="card-slam">
-                  <GameCard card={liarReveal.card} size="small" />
+                <div className="card-flip">
+                  <div className="card-flip-inner">
+                    <div className="card-flip-face card-flip-back">
+                      <MysteryCard size="small" />
+                    </div>
+                    <div className="card-flip-face card-flip-front">
+                      <GameCard card={liarReveal.card} size="small" />
+                    </div>
+                  </div>
                 </div>
                 <p className="font-black text-left max-w-[220px]">
                   {liarReveal.lied
-                    ? `${playerName(liarReveal.challengerId)} cachó a ${playerName(liarReveal.playerId)} 🤥`
-                    : `${playerName(liarReveal.playerId)} decía la verdad; ${playerName(liarReveal.challengerId)} paga el reto 😬`}
+                    ? `${playerName(liarReveal.challengerId)} cachó a ${playerName(liarReveal.playerId)} 🤥 Roba 4 y su efecto se cancela`
+                    : `${playerName(liarReveal.playerId)} decía la verdad; ${playerName(liarReveal.challengerId)} paga el reto y roba 4 😬`}
                 </p>
               </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Despedida del eliminado 💀 */}
+      <AnimatePresence>
+        {eliminatedBanner && (
+          <motion.div className="fixed inset-0 z-40 grid place-items-center pointer-events-none px-4"
+            initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+            <motion.div className="eliminated-banner"
+              initial={{ scale: 0.4, rotate: 8, y: -50 }} animate={{ scale: 1, rotate: -2, y: 0 }}
+              transition={{ type: 'spring', stiffness: 260, damping: 16 }}>
+              <div className="text-6xl">💀</div>
+              <div className="text-3xl sm:text-4xl font-black mt-1">¡{eliminatedBanner} eliminado!</div>
+              <p className="font-bold text-white/85 mt-1">25 cartas… su mano vuelve al mazo 🃏</p>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Paso de manos 🙌 */}
+      <AnimatePresence>
+        {passBanner && (
+          <motion.div className="fixed inset-0 z-40 grid place-items-center pointer-events-none px-4"
+            initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+            <div className="pass-banner">🙌 ¡Pasan las manos {passBanner}!</div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Ayuda de reglas del modo ❓ */}
+      <AnimatePresence>
+        {helpMode && (
+          <motion.div className="fixed inset-0 z-[70] grid place-items-center bg-black/65 px-4 py-4"
+            initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+            onClick={() => setHelpMode(null)}>
+            <motion.div className="panel p-6 w-full max-w-md max-h-[92dvh] overflow-y-auto no-scrollbar"
+              onClick={(e) => e.stopPropagation()}
+              initial={{ scale: 0.75, rotate: -2 }} animate={{ scale: 1, rotate: 0 }}
+              transition={{ type: 'spring', stiffness: 320, damping: 20 }}>
+              <h3 className="text-3xl font-black text-center">{MODE_HELP[helpMode].title}</h3>
+              <ul className="mt-4 space-y-2.5 text-left">
+                {MODE_HELP[helpMode].lines.map((line) => (
+                  <li key={line} className="font-semibold text-white/90 leading-snug flex gap-2">
+                    <span aria-hidden>•</span><span>{line}</span>
+                  </li>
+                ))}
+              </ul>
+              <button className="btn-gold w-full mt-5" onClick={() => setHelpMode(null)}>
+                ¡Entendido, a jugar! 🎉
+              </button>
             </motion.div>
           </motion.div>
         )}
@@ -1097,6 +1448,9 @@ export default function App() {
               ) : (
                 <p className="mt-6 font-black animate-pulse">Esperando la revancha del anfitrión… 🔁</p>
               )}
+              <button className="btn-ghost w-full mt-3" onClick={() => void goHome()}>
+                🏠 Volver al menú inicial
+              </button>
             </motion.div>
           </motion.div>
         )}
@@ -1132,6 +1486,7 @@ export default function App() {
                         onClick={() => void pickTarget(p.id)}>
                         <span className="text-2xl">{p.avatar}</span>
                         <span className="font-black truncate">{p.name}</span>
+                        {picker.purpose === 'seven' && <DangerMeter count={p.cardCount} />}
                         <span className={`ml-auto card-count ${modes.noMercy && p.cardCount >= 20 ? 'danger-count' : ''}`}>
                           🃏 {p.cardCount}
                         </span>
@@ -1239,7 +1594,13 @@ export default function App() {
                       { kind: 'wild4', label: 'Comodín +4' },
                     ] as { kind: CardKind; label: string }[]).map((opt) => (
                       <button key={opt.kind} type="button"
-                        className={`announce-option ${picker.announced.kind === opt.kind ? 'selected' : ''}`}
+                        className={`announce-option ${picker.announced.kind === opt.kind ? 'selected' : ''} ${
+                          game && !announcementLegal(game, {
+                            kind: opt.kind,
+                            color: picker.announced.color ?? game.currentColor,
+                            value: opt.kind === 'number' ? picker.announced.value ?? 5 : undefined,
+                          }) ? 'illegal' : ''
+                        }`}
                         onClick={() => setPicker({
                           ...picker,
                           announced: {
@@ -1263,7 +1624,10 @@ export default function App() {
                       <div className="grid grid-cols-4 gap-2">
                         {(['red', 'yellow', 'green', 'blue'] as Color[]).map((c) => (
                           <button key={c} type="button"
-                            className={`announce-color ${picker.announced.color === c ? 'selected' : ''}`}
+                            className={`announce-color ${picker.announced.color === c ? 'selected' : ''} ${
+                              game && !announcementLegal(game, { ...picker.announced, color: c })
+                                ? 'illegal' : ''
+                            }`}
                             style={{ background: COLOR_HEX[c] }}
                             onClick={() => setPicker({
                               ...picker, announced: { ...picker.announced, color: c },
@@ -1293,10 +1657,18 @@ export default function App() {
                   )}
 
                   <p className="text-center text-xs font-semibold text-white/60 mt-4">
-                    El anuncio tiene que encajar con la mesa: color vigente, mismo tipo o número
-                    que la de arriba, o comodín. 🤫
+                    {game && game.pendingDraw > 0
+                      ? `💥 Hay castigo +${game.pendingDraw}: solo puedes anunciar +2 o comodín +4 que alcance a apilar.`
+                      : 'El anuncio tiene que encajar con la mesa: color vigente, mismo tipo o número que la de arriba, o comodín. 🤫'}
                   </p>
-                  <button className="liar-btn w-full mt-3" onClick={() => void playFaceDown()}>
+                  {game && !announcementLegal(game, picker.announced) && (
+                    <p className="text-center text-sm font-black text-red-300 mt-2">
+                      ⚠️ Ese anuncio no encaja con la mesa, elige otro
+                    </p>
+                  )}
+                  <button className="liar-btn w-full mt-3"
+                    disabled={!game || !announcementLegal(game, picker.announced)}
+                    onClick={() => void playFaceDown()}>
                     🤫 Bajar boca abajo: «es {announcedLabel(picker.announced)}»
                   </button>
                   <button className="btn-ghost w-full mt-2.5"

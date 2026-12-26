@@ -56,12 +56,22 @@ export interface PlayerState {
 export interface GameConfig {
   packs: { stack: boolean; swap: boolean; reverse: boolean; speed: boolean };
   modes: { liar: boolean; noMercy: boolean };
+  /** Reglas de la casa de la familia de Char. */
+  houseRules: {
+    /**
+     * true (defecto): al robar sin castigo se come hasta que salga una
+     * carta jugable. false: regla oficial Mattel, robar solo 1.
+     * En Sin piedad siempre es true en la práctica.
+     */
+    drawUntilPlayable: boolean;
+  };
   handSize: number;
 }
 
 export const DEFAULT_CONFIG: GameConfig = {
   packs: { stack: false, swap: false, reverse: false, speed: false },
   modes: { liar: false, noMercy: false },
+  houseRules: { drawUntilPlayable: true },
   handSize: 7,
 };
 
@@ -70,6 +80,7 @@ function normalizeConfig(config?: Partial<GameConfig> | null): GameConfig {
   return {
     packs: { ...DEFAULT_CONFIG.packs, ...(config?.packs ?? {}) },
     modes: { ...DEFAULT_CONFIG.modes, ...(config?.modes ?? {}) },
+    houseRules: { ...DEFAULT_CONFIG.houseRules, ...(config?.houseRules ?? {}) },
     handSize: config?.handSize ?? DEFAULT_CONFIG.handSize,
   };
 }
@@ -90,6 +101,24 @@ export interface LiarPending {
   penaltyAdded: number;
   reversed: boolean;
   skippedId: string | null;
+  /** Color vigente antes del anuncio: se restaura si la mentira se cae. */
+  previousColor: Color;
+  /** Castigo que ya había antes del anuncio (el mentiroso lo sigue debiendo). */
+  previousPendingDraw: number;
+}
+
+/**
+ * Último farol resuelto, para el historial corto en pantalla. Si nadie
+ * retó, la carta real jamás se revela (`card: null`, `lied: null`): en la
+ * mesa física esa carta se queda boca abajo para siempre.
+ */
+export interface LastLiar {
+  playerId: string;
+  challengerId: string | null;
+  announced: AnnouncedCard;
+  card: Card | null;
+  lied: boolean | null;
+  outcome: 'lie' | 'truth' | 'unchallenged';
 }
 
 export interface GameState {
@@ -108,8 +137,18 @@ export interface GameState {
   /** Cartas que aún debes bajar en tu cadena speed (0 = sin cadena). */
   speedRemaining: number;
   liarPending: LiarPending | null;
+  /**
+   * Anuncio de la carta boca abajo que ya nadie retó y sigue arriba del
+   * descarte: se sigue coincidiendo contra el anuncio, no contra la carta
+   * real, hasta que alguien baje otra carta encima.
+   */
+  faceDownTop: AnnouncedCard | null;
+  /** Último farol resuelto (historial corto); ver LastLiar. */
+  lastLiar: LastLiar | null;
   phase: Phase;
   drawnCardId: string | null;
+  /** Cuántas cartas comió quien tiene el turno en su robo actual. */
+  drawnCount: number;
   unoWindow: { playerId: string; called: boolean } | null;
   scores: Record<string, number>;
   roundWinnerId: string | null;
@@ -155,6 +194,10 @@ export type GameEvent =
   // Modo mentiroso: liarPlayed lleva SOLO el anuncio, nunca la carta real.
   | { type: 'liarPlayed'; playerId: string; announced: AnnouncedCard }
   | { type: 'liarRevealed'; playerId: string; challengerId: string; card: Card; lied: boolean }
+  /** Nadie retó: la jugada vale como anunciada y la carta sigue oculta. */
+  | { type: 'liarAccepted'; playerId: string; announced: AnnouncedCard }
+  /** Sin piedad: mazo agotado, el color vigente rota para destrabar. */
+  | { type: 'deckExhausted'; color: Color }
   | { type: 'playerEliminated'; playerId: string }
   | { type: 'handsPassed'; direction: 1 | -1 }
   | { type: 'cardSwapped'; playerId: string; targetId: string }
@@ -347,6 +390,7 @@ export function topCard(state: GameState): Card {
  */
 function effectiveTop(state: GameState): { kind: CardKind; value?: number } {
   if (state.liarPending) return state.liarPending.announced;
+  if (state.faceDownTop) return state.faceDownTop;
   const top = topCard(state);
   return top ?? { kind: 'number', value: -1 };
 }
@@ -399,8 +443,11 @@ export function createGame(
     pendingFromId: null,
     speedRemaining: 0,
     liarPending: null,
+    faceDownTop: null,
+    lastLiar: null,
     phase: 'awaitingPlay',
     drawnCardId: null,
+    drawnCount: 0,
     unoWindow: null,
     scores: Object.fromEntries(playerIds.map((id) => [id, previousScores[id] ?? 0])),
     roundWinnerId: null,
@@ -536,7 +583,9 @@ function endRound(state: GameState, winnerId: string, events: GameEvent[]): void
   state.pendingFromId = null;
   state.speedRemaining = 0;
   state.liarPending = null;
+  state.faceDownTop = null;
   state.drawnCardId = null;
+  state.drawnCount = 0;
   state.unoWindow = null;
   events.push({ type: 'roundEnded', winnerId, points });
 }
@@ -590,6 +639,14 @@ function ensureDefaults(state: GameState): void {
   state.pendingFromId = state.pendingFromId ?? null;
   state.speedRemaining = state.speedRemaining ?? 0;
   state.liarPending = state.liarPending ?? null;
+  state.faceDownTop = state.faceDownTop ?? null;
+  state.lastLiar = state.lastLiar ?? null;
+  state.drawnCount = state.drawnCount ?? 0;
+  if (state.liarPending) {
+    // Estados de versiones anteriores sin estos campos.
+    state.liarPending.previousColor = state.liarPending.previousColor ?? state.currentColor;
+    state.liarPending.previousPendingDraw = state.liarPending.previousPendingDraw ?? 0;
+  }
   for (const p of state.players) p.eliminated = p.eliminated ?? false;
 }
 
@@ -661,6 +718,8 @@ export function legalActions(state: GameState, playerId: string): Action[] {
     const announced = defaultAnnouncement(state);
     if (announced) {
       for (const card of player.hand) {
+        // Tras robar, solo la carta robada puede bajar, también boca abajo.
+        if (state.phase === 'awaitingDrawPlay' && card.id !== state.drawnCardId) continue;
         actions.push({ type: 'playFaceDown', playerId, cardId: card.id, announced: { ...announced } });
       }
     }
@@ -713,6 +772,26 @@ function announcementIsTrue(announced: AnnouncedCard, real: Card): boolean {
   return true;
 }
 
+/** Registra un farol que nadie retó: vale el anuncio, la carta no se revela. */
+function acceptLiar(state: GameState, pending: LiarPending, events: GameEvent[]): void {
+  state.lastLiar = {
+    playerId: pending.playerId,
+    challengerId: null,
+    announced: { ...pending.announced },
+    card: null,
+    lied: null,
+    outcome: 'unchallenged',
+  };
+  const event: GameEvent = {
+    type: 'liarAccepted',
+    playerId: pending.playerId,
+    announced: { ...pending.announced },
+  };
+  const roundEndAt = events.findIndex((e) => e.type === 'roundEnded');
+  if (roundEndAt >= 0) events.splice(roundEndAt, 0, event);
+  else events.push(event);
+}
+
 // ---------- Aplicar acción ----------
 export function applyAction(input: GameState, action: Action): ApplyResult {
   const oldLiar = input.liarPending ?? null;
@@ -723,7 +802,7 @@ export function applyAction(input: GameState, action: Action): ApplyResult {
     action.type === 'playFaceDown' ||
     action.type === 'drawCard' ||
     action.type === 'passAfterDraw';
-  if (oldLiar && turnAction && result.state.phase !== 'roundEnd') {
+  if (oldLiar && turnAction) {
     // El mentiroso bajó su última carta sin castigo: su victoria espera el
     // reto. Si en vez de retarlo alguien completa una acción de turno, la
     // jugada vale como anunciada y la ronda termina ahí (la acción no se
@@ -733,21 +812,32 @@ export function applyAction(input: GameState, action: Action): ApplyResult {
       ensureDefaults(state);
       const events: GameEvent[] = [];
       state.liarPending = null;
+      acceptLiar(state, oldLiar, events);
       endRound(state, oldLiar.playerId, events);
       return { state, events };
     }
-    // La ventana de reto cierra en silencio cuando alguien distinto al
-    // mentiroso completa una acción de turno. Si el propio mentiroso baja
-    // otra carta encima, la ventana también cierra (ya hay otra carta
-    // arriba); su robo/pase no la cierra. Una nueva jugada boca abajo
-    // reemplaza la ventana con la suya.
-    if (
-      result.state.liarPending &&
-      result.state.liarPending.playerId === oldLiar.playerId &&
-      action.type !== 'playFaceDown' &&
-      (action.playerId !== oldLiar.playerId || action.type === 'playCard')
-    ) {
-      result.state.liarPending = null;
+    // La ventana de reto cierra cuando alguien distinto al mentiroso
+    // completa una acción de turno (sin límite de tiempo: así lo pidió la
+    // familia). Si el propio mentiroso baja otra carta encima, la ventana
+    // también cierra (ya hay otra carta arriba); su robo/pase no la cierra.
+    // Una nueva jugada boca abajo reemplaza la ventana con la suya. Al
+    // cerrar sin reto, la jugada vale como anunciada y la carta real sigue
+    // oculta: si sigue arriba del descarte se coincide contra el anuncio.
+    const stillPending =
+      result.state.liarPending?.playerId === oldLiar.playerId && action.type !== 'playFaceDown';
+    const closes =
+      !stillPending || action.playerId !== oldLiar.playerId || action.type === 'playCard';
+    if (closes) {
+      if (stillPending) result.state.liarPending = null;
+      acceptLiar(result.state, oldLiar, result.events);
+      if (
+        action.type !== 'playCard' &&
+        action.type !== 'playFaceDown' &&
+        result.state.phase !== 'roundEnd'
+      ) {
+        // Robó o pasó: la carta boca abajo sigue arriba, oculta.
+        result.state.faceDownTop = { ...oldLiar.announced };
+      }
     }
   }
   return result;
@@ -800,6 +890,15 @@ function applyActionInner(input: GameState, action: Action): ApplyResult {
     const lied = !announcementIsTrue(pending.announced, real);
     events.push({ type: 'liarRevealed', playerId: liar.id, challengerId: player.id, card: real, lied });
     state.liarPending = null;
+    state.faceDownTop = null;
+    state.lastLiar = {
+      playerId: liar.id,
+      challengerId: player.id,
+      announced: { ...pending.announced },
+      card: { ...real },
+      lied,
+      outcome: lied ? 'lie' : 'truth',
+    };
     if (!lied) {
       // Decía verdad: el acusador roba 4 y el efecto anunciado se queda.
       const n = drawCards(state, player, 4, events);
@@ -845,15 +944,24 @@ function applyActionInner(input: GameState, action: Action): ApplyResult {
       state.direction = (state.direction * -1) as 1 | -1;
       events.push({ type: 'directionChanged', direction: state.direction });
     }
-    if (real.color) state.currentColor = real.color;
+    // La mesa queda como la carta real: su color si tiene; si era comodín,
+    // el color anunciado se cancela y vuelve el de antes del farol.
+    state.currentColor = real.color ?? pending.previousColor;
     if (state.pendingWinnerId === liar.id) state.pendingWinnerId = null;
     state.speedRemaining = 0;
     if (liarEliminated && maybeLastStanding(state, events)) return { state, events };
-    // El turno pasa al siguiente del mentiroso en la dirección resultante.
     const liarIndex = state.players.findIndex((p) => p.id === liar.id);
     state.phase = state.pendingDraw > 0 ? 'awaitingStack' : 'awaitingPlay';
     state.drawnCardId = null;
-    state.turnIndex = advanceIndex(state, liarIndex, 1);
+    if (state.pendingDraw > 0 && !liarEliminated) {
+      // Quedaba castigo de antes del farol: el mentiroso no se lo salta,
+      // lo enfrenta él (apila o roba), no el siguiente.
+      state.turnIndex = liarIndex;
+    } else {
+      // El turno pasa al siguiente del mentiroso en la dirección
+      // resultante: al que le tocaba, al saltado o al de la reversa.
+      state.turnIndex = advanceIndex(state, liarIndex, 1);
+    }
     events.push({ type: 'turnChanged', playerId: state.players[state.turnIndex].id });
     return { state, events };
   }
@@ -906,53 +1014,55 @@ function applyActionInner(input: GameState, action: Action): ApplyResult {
       events.push({ type: 'turnChanged', playerId: state.players[state.turnIndex].id });
       return { state, events };
     }
-    if (state.config.modes.noMercy) {
-      // No Mercy: robas hasta que salga una jugable; las no jugables se
-      // quedan en tu mano y la jugable puedes bajarla o pasar.
-      let total = 0;
-      let playable: Card | null = null;
-      while (true) {
-        const n = drawCards(state, player, 1, events);
-        if (n === 0) break;
-        total += n;
-        if (player.hand.length >= 25) break; // se elimina tras el robo
-        const drawn = player.hand[player.hand.length - 1];
-        if (isPlayable(state, drawn)) {
-          playable = drawn;
-          break;
-        }
+    // Robo sin castigo. Regla de la casa (defecto) y Sin piedad: comer
+    // hasta que salga una jugable; las no jugables se quedan en tu mano y
+    // la última, la jugable, puedes bajarla o quedártela y pasar. Con la
+    // regla apagada se juega oficial Mattel: robar solo 1.
+    const drawUntilPlayable =
+      state.config.modes.noMercy || state.config.houseRules.drawUntilPlayable;
+    let total = 0;
+    let playable: Card | null = null;
+    while (true) {
+      const n = drawCards(state, player, 1, events);
+      if (n === 0) break;
+      total += n;
+      // En Sin piedad, llegar a 25 elimina aunque esa carta fuera jugable.
+      if (state.config.modes.noMercy && player.hand.length >= 25) break;
+      const drawn = player.hand[player.hand.length - 1];
+      if (isPlayable(state, drawn)) {
+        playable = drawn;
+        break;
       }
-      events.push({ type: 'drewCards', playerId: player.id, count: total, penalty: false });
-      const eliminated = maybeEliminate(state, player, events);
-      if (eliminated) {
-        if (maybeLastStanding(state, events)) return { state, events };
-        state.phase = 'awaitingPlay';
-        state.drawnCardId = null;
-        state.turnIndex = advanceIndex(state, state.turnIndex, 1);
-        events.push({ type: 'turnChanged', playerId: state.players[state.turnIndex].id });
-        return { state, events };
-      }
-      if (playable) {
-        state.phase = 'awaitingDrawPlay';
-        state.drawnCardId = playable.id;
-      } else {
-        state.phase = 'awaitingPlay';
-        state.drawnCardId = null;
-        state.turnIndex = advanceIndex(state, state.turnIndex, 1);
-        events.push({ type: 'turnChanged', playerId: state.players[state.turnIndex].id });
-      }
-      return { state, events };
+      if (!drawUntilPlayable) break;
     }
-    const before = player.hand.length;
-    const n = drawCards(state, player, 1, events);
-    events.push({ type: 'drewCards', playerId: player.id, count: n, penalty: false });
-    const drawn = n > 0 ? player.hand[player.hand.length - 1] : null;
-    if (drawn && player.hand.length === before + 1 && isPlayable(state, drawn)) {
-      state.phase = 'awaitingDrawPlay';
-      state.drawnCardId = drawn.id;
-    } else {
+    state.drawnCount = total;
+    events.push({ type: 'drewCards', playerId: player.id, count: total, penalty: false });
+    const eliminated = maybeEliminate(state, player, events);
+    if (eliminated) {
+      if (maybeLastStanding(state, events)) return { state, events };
       state.phase = 'awaitingPlay';
       state.drawnCardId = null;
+      state.drawnCount = 0;
+      state.turnIndex = advanceIndex(state, state.turnIndex, 1);
+      events.push({ type: 'turnChanged', playerId: state.players[state.turnIndex].id });
+      return { state, events };
+    }
+    if (playable) {
+      state.phase = 'awaitingDrawPlay';
+      state.drawnCardId = playable.id;
+    } else {
+      if (total === 0 && drawUntilPlayable) {
+        // Mazo agotado y todo está en manos: sin esto nadie podría bajar
+        // nunca y la ronda se trabaría. El color vigente rota al
+        // siguiente cada vez que alguien se queda sin poder robar.
+        const next = COLORS[(COLORS.indexOf(state.currentColor) + 1) % COLORS.length];
+        state.currentColor = next;
+        events.push({ type: 'deckExhausted', color: next });
+      }
+      state.phase = 'awaitingPlay';
+      state.drawnCardId = null;
+      // drawnCount se conserva para que la mesa muestre cuánto comió;
+      // se reinicia en el siguiente robo o al bajar carta.
       state.turnIndex = advanceIndex(state, state.turnIndex, 1);
       events.push({ type: 'turnChanged', playerId: state.players[state.turnIndex].id });
     }
@@ -964,6 +1074,7 @@ function applyActionInner(input: GameState, action: Action): ApplyResult {
     if (state.phase !== 'awaitingDrawPlay') return { error: 'No puedes pasar ahora' };
     state.phase = 'awaitingPlay';
     state.drawnCardId = null;
+    state.drawnCount = 0;
     state.turnIndex = advanceIndex(state, state.turnIndex, 1);
     events.push({ type: 'turnChanged', playerId: state.players[state.turnIndex].id });
     return { state, events };
@@ -973,14 +1084,21 @@ function applyActionInner(input: GameState, action: Action): ApplyResult {
   if (action.type === 'playFaceDown') {
     if (!state.config.modes.liar) return { error: 'El modo mentiroso no está activo' };
     if (state.speedRemaining > 0) return { error: 'En cadena speed no puedes bajar boca abajo' };
+    if (state.phase === 'awaitingDrawPlay' && action.cardId !== state.drawnCardId) {
+      return { error: 'Solo puedes bajar la carta que acabas de robar' };
+    }
     const idx = player.hand.findIndex((c) => c.id === action.cardId);
     if (idx === -1) return { error: 'Esa carta no está en tu mano' };
     const problem = validateAnnouncement(state, action.announced);
     if (problem) return { error: problem };
     const announced: AnnouncedCard = { ...action.announced };
+    const previousColor = state.currentColor;
+    const previousPendingDraw = state.pendingDraw;
     const [real] = player.hand.splice(idx, 1);
     state.discardPile.push(real);
     state.drawnCardId = null;
+    state.drawnCount = 0;
+    state.faceDownTop = null;
     state.currentColor = announced.color!;
     events.push({ type: 'liarPlayed', playerId: player.id, announced: { ...announced } });
     if (announced.kind === 'wild' || announced.kind === 'wild4') {
@@ -993,6 +1111,8 @@ function applyActionInner(input: GameState, action: Action): ApplyResult {
       penaltyAdded: 0,
       reversed: false,
       skippedId: null,
+      previousColor,
+      previousPendingDraw,
     };
     const emptied = player.hand.length === 0;
     // El efecto anunciado se aplica de inmediato. Nota: anunciar 7 o 0 en
@@ -1076,6 +1196,8 @@ function applyActionInner(input: GameState, action: Action): ApplyResult {
     player.hand.splice(idx, 1);
     state.discardPile.push(card);
     state.drawnCardId = null;
+    state.drawnCount = 0;
+    state.faceDownTop = null;
     events.push({ type: 'cardPlayed', playerId: player.id, card, chosenColor: action.chosenColor });
     if (wild) {
       state.currentColor = action.chosenColor!;
@@ -1285,7 +1407,13 @@ export function removePlayer(input: GameState, playerId: string): ApplyResult {
   if (state.unoWindow?.playerId === playerId) state.unoWindow = null;
   if (state.pendingWinnerId === playerId) state.pendingWinnerId = null;
   if (state.pendingFromId === playerId) state.pendingFromId = null;
-  if (state.liarPending?.playerId === playerId) state.liarPending = null;
+  if (state.liarPending?.playerId === playerId) {
+    // Expulsado a media ventana: ya no hay a quién retar, el anuncio vale
+    // y la carta sigue oculta arriba del descarte.
+    acceptLiar(state, state.liarPending, events);
+    state.faceDownTop = { ...state.liarPending.announced };
+    state.liarPending = null;
+  }
   events.push({ type: 'playerRemoved', playerId });
   const alive = alivePlayers(state);
   if (alive.length < 2) {
@@ -1303,6 +1431,7 @@ export function removePlayer(input: GameState, playerId: string): ApplyResult {
     // enfrenta. La cadena speed del retirado se cancela.
     state.phase = state.pendingDraw > 0 ? 'awaitingStack' : 'awaitingPlay';
     state.drawnCardId = null;
+    state.drawnCount = 0;
     state.speedRemaining = 0;
   }
   // El turno nunca debe quedar en un eliminado ni en una mano vacía.

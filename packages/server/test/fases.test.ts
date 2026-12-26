@@ -294,6 +294,7 @@ describe('modo mentiroso', () => {
     expect(guestView.game!.liarPending).toEqual({
       playerId: room.hostId,
       announced: ANNOUNCED,
+      isLastCard: false,
     });
     expect(guestView.players.find((p) => p.id === room.hostId)?.cardCount).toBe(2);
     expect(guestView.players.map((p) => p.eliminated)).toEqual([false, false]);
@@ -350,4 +351,38 @@ describe('modo mentiroso', () => {
     expect(guestView.game!.liarPending).toBeNull();
     expect(guestView.game!.topCardFaceDown).toBe(false);
   });
+  it('sin reto: la ventana cierra, vale el anuncio y la carta sigue oculta', async () => {
+    const room = await makeLiarScenario();
+    await playFaceDown(room);
+
+    // La invitada no reta: roba. La ventana cierra con liarAccepted y la
+    // carta boca abajo sigue arriba sin revelarse en ninguna vista.
+    const eventsPromise = nextEvents(room.guests[0], (evts) =>
+      evts.some((e) => e.type === 'liarAccepted'),
+    );
+    const viewPromise = nextView(
+      room.guests[0],
+      (v) => v.game?.liarPending === null && v.game?.lastLiar?.outcome === 'unchallenged',
+    );
+    const ack = await emitAck(room.guests[0], 'game:action', { type: 'drawCard' });
+    expect(ack).toEqual({ ok: true });
+
+    const events = await eventsPromise;
+    const accepted = events.find((e) => e.type === 'liarAccepted')!;
+    expect(accepted.playerId).toBe(room.hostId);
+    expect(accepted.announced).toEqual(ANNOUNCED);
+    expect(JSON.stringify(events)).not.toContain(SECRET_ID);
+
+    const view = await viewPromise;
+    expect(view.game!.topCardFaceDown).toBe(true);
+    expect(view.game!.topCard).toEqual({
+      id: 'face-down',
+      color: 'red',
+      kind: 'number',
+      value: 7,
+    });
+    expect(view.game!.lastLiar?.card).toBeNull();
+    expect(JSON.stringify(view)).not.toContain(SECRET_ID);
+  });
+
 });

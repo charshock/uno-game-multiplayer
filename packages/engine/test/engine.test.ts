@@ -262,6 +262,7 @@ describe('fin de ronda, rebarajar y expulsión', () => {
 
   it('rebaraja el descarte conservando la carta superior', () => {
     const s = makeState([[C('blue', 'number', 9)], [C('red', 'number', 2)]], C('red', 'number', 5));
+    s.config.houseRules.drawUntilPlayable = false; // oficial: roba solo 1
     s.drawPile = [];
     s.discardPile = [C('green', 'number', 1), C('yellow', 'number', 2), C('red', 'number', 5)];
     const s2 = ok(applyAction(s, { type: 'drawCard', playerId: 'p0' }));

@@ -21,9 +21,15 @@ export interface ModesConfig {
   noMercy: boolean;
 }
 
+export interface HouseRulesConfig {
+  /** Comer hasta que salga jugable (defecto) vs. oficial robar 1. */
+  drawUntilPlayable: boolean;
+}
+
 export interface RoomConfig {
   packs: PacksConfig;
   modes: ModesConfig;
+  houseRules: HouseRulesConfig;
 }
 
 export interface ViewPlayer {
@@ -31,7 +37,10 @@ export interface ViewPlayer {
   name: string;
   avatar: string;
   connected: boolean;
+  /** Anfitrión efectivo (interino si el dueño está fuera). */
   isHost: boolean;
+  /** Dueño de la sala: recupera el rol al regresar. */
+  isOwnerHost: boolean;
   cardCount: number;
   score: number;
   /** Sin piedad: llegó a 25 cartas y quedó fuera de la ronda. */
@@ -57,6 +66,8 @@ export interface GameView {
   pendingKind: PendingKind;
   phase: 'awaitingPlay' | 'awaitingDrawPlay' | 'awaitingStack' | 'roundEnd';
   drawnCardId: string | null;
+  /** Cuántas cartas comió quien robó en su robo actual. */
+  drawnCount: number;
   legalCardIds: string[];
   canDraw: boolean;
   canPass: boolean;
@@ -68,7 +79,16 @@ export interface GameView {
   /** Pack velocidad: cartas extra que aún debe bajar quien está en cadena. */
   speedRemaining: number;
   /** Modo mentiroso: carta boca abajo que aún se puede retar con ¡Mentira! */
-  liarPending: { playerId: string; announced: Announcement } | null;
+  liarPending: { playerId: string; announced: Announcement; isLastCard: boolean } | null;
+  /** Último farol resuelto; sin reto la carta real nunca se revela. */
+  lastLiar: {
+    playerId: string;
+    challengerId: string | null;
+    announced: Announcement;
+    card: Card | null;
+    lied: boolean | null;
+    outcome: 'lie' | 'truth' | 'unchallenged';
+  } | null;
   /** La carta de arriba está boca abajo (su identidad real viene oculta). */
   topCardFaceDown: boolean;
 }
@@ -87,6 +107,7 @@ export interface RoomView {
   code: string;
   status: 'lobby' | 'playing' | 'roundEnd';
   hostId: string;
+  ownerHostId: string | null;
   youId: string;
   config: RoomConfig;
   players: ViewPlayer[];
@@ -110,6 +131,8 @@ export type GameEventMsg =
   // Modo mentiroso
   | { type: 'liarPlayed'; playerId: string; announced: Announcement }
   | { type: 'liarRevealed'; playerId: string; challengerId: string; card: Card; lied: boolean }
+  | { type: 'liarAccepted'; playerId: string; announced: Announcement }
+  | { type: 'deckExhausted'; color: Color }
   // Sin piedad
   | { type: 'playerEliminated'; playerId: string }
   // Packs

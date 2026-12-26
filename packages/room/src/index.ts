@@ -41,7 +41,16 @@ export interface ChatMessage {
 
 export interface RoomState {
   code: string;
+  /**
+   * Anfitrión efectivo: el dueño si está conectado; si salió o se
+   * desconectó, el primer jugador conectado queda de interino para que
+   * la sala no se trabe. Al regresar el dueño, recupera el rol.
+   */
   hostId: string | null;
+  /** Dueño de la sala (el primero que entró); su asiento se conserva. */
+  ownerHostId: string | null;
+  /** Tokens expulsados por el anfitrión: no pueden volver a esta sala. */
+  kickedTokens: string[];
   players: RoomPlayerState[];
   order: string[];
   config: GameConfig;
@@ -124,6 +133,8 @@ export class RoomCore {
     return new RoomCore({
       code,
       hostId: null,
+      ownerHostId: null,
+      kickedTokens: [],
       players: [],
       order: [],
       config: structuredClone(DEFAULT_CONFIG),
@@ -211,14 +222,23 @@ export class RoomCore {
       }
     }
 
-    const hostId =
-      typeof raw.hostId === 'string' && seenIds.has(raw.hostId)
-        ? raw.hostId
-        : (order[0] ?? null);
+    // Salas persistidas de versiones anteriores no traen ownerHostId:
+    // el anfitrión guardado era el dueño.
+    const ownerHostId =
+      typeof raw.ownerHostId === 'string' && seenIds.has(raw.ownerHostId)
+        ? raw.ownerHostId
+        : typeof raw.hostId === 'string' && seenIds.has(raw.hostId)
+          ? raw.hostId
+          : (order[0] ?? null);
+    const kickedTokens = Array.isArray(raw.kickedTokens)
+      ? raw.kickedTokens.filter((t): t is string => typeof t === 'string')
+      : [];
 
-    return new RoomCore({
+    const core = new RoomCore({
       code: raw.code,
-      hostId,
+      hostId: ownerHostId,
+      ownerHostId,
+      kickedTokens,
       players,
       order,
       config: normalizeConfig(raw.config),
@@ -228,6 +248,8 @@ export class RoomCore {
       lastActivity: raw.lastActivity,
       initialized: raw.initialized,
     });
+    core.syncHost();
+    return core;
   }
 
   /** Copia serializable del estado (para persistir o inspeccionar). */
@@ -260,22 +282,33 @@ export class RoomCore {
       // la vista solo muestra el ANUNCIO como carta pseudo. La carta real
       // del descarte jamás sale del servidor hasta el reto (liarRevealed).
       const liar = game.liarPending;
+      // Sin reto, la carta sigue boca abajo arriba del descarte: la vista
+      // sigue mostrando solo el anuncio, nunca la carta real.
+      const faceDownAnnounced = liar?.announced ?? game.faceDownTop ?? null;
       const realTop = topCard(game);
-      const topCardView: Card = liar
+      const topCardView: Card = faceDownAnnounced
         ? {
             id: 'face-down',
-            color: liar.announced.color,
-            kind: liar.announced.kind,
-            value: liar.announced.value,
+            color: faceDownAnnounced.color,
+            kind: faceDownAnnounced.kind,
+            value: faceDownAnnounced.value,
           }
         : realTop;
       gameView = {
         yourHand: structuredClone(myEnginePlayer?.hand ?? []),
         topCard: structuredClone(topCardView),
-        topCardFaceDown: liar !== null,
+        topCardFaceDown: faceDownAnnounced !== null,
         liarPending: liar
-          ? { playerId: liar.playerId, announced: { ...liar.announced } }
+          ? {
+              playerId: liar.playerId,
+              announced: { ...liar.announced },
+              // Público: su conteo de cartas ya se ve en la mesa.
+              isLastCard:
+                (game.players.find((p) => p.id === liar.playerId)?.hand.length ?? 1) === 0,
+            }
           : null,
+        // Historial corto del último farol; sin reto, card viene null.
+        lastLiar: game.lastLiar ? structuredClone(game.lastLiar) : null,
         speedRemaining: game.speedRemaining,
         currentColor: game.currentColor,
         turnPlayerId: game.players[game.turnIndex]?.id ?? null,
@@ -285,9 +318,10 @@ export class RoomCore {
         phase: game.phase,
         // Solo quien tiene el turno ve su carta robada; y nunca si coincidiera
         // con la carta boca abajo de otro (defensa extra anti-filtración).
+        drawnCount: game.drawnCount ?? 0,
         drawnCardId:
           game.players[game.turnIndex]?.id === playerId &&
-          !(liar && liar.playerId !== playerId && game.drawnCardId === realTop.id)
+          !(faceDownAnnounced && liar?.playerId !== playerId && game.drawnCardId === realTop.id)
             ? game.drawnCardId
             : null,
         legalCardIds,
@@ -300,11 +334,13 @@ export class RoomCore {
         drawPileCount: game.drawPile.length,
       };
     }
+    const hostId = this.effectiveHostId();
     return {
       gameName,
       code: room.code,
       status: room.status,
-      hostId: room.hostId,
+      hostId,
+      ownerHostId: room.ownerHostId,
       youId: playerId,
       config: structuredClone(room.config),
       players: room.order
@@ -315,7 +351,8 @@ export class RoomCore {
           name: p.name,
           avatar: p.avatar,
           connected: p.connected,
-          isHost: p.id === room.hostId,
+          isHost: p.id === hostId,
+          isOwnerHost: p.id === room.ownerHostId,
           cardCount: game?.players.find((gp) => gp.id === p.id)?.hand.length ?? 0,
           eliminated: game?.players.find((gp) => gp.id === p.id)?.eliminated ?? false,
           score: game?.scores[p.id] ?? 0,
@@ -331,12 +368,25 @@ export class RoomCore {
       return { ok: false, error: 'Esa sala no existe. Revisa el código.' };
     }
     // Reconexión con token (también en partida o con la sala llena).
+    // Salir o desconectarse conserva el asiento; solo la expulsión lo quita.
     if (typeof payload?.token === 'string' && payload.token.length > 0) {
+      if (room.kickedTokens.includes(payload.token)) {
+        return { ok: false, error: 'El anfitrión te sacó de esta sala.' };
+      }
       const existing = room.players.find((p) => p.token === payload.token);
       if (existing) {
         existing.connected = true;
         existing.disconnectedAt = null;
+        // Si volvió desde el menú con otro nombre/avatar, se actualiza
+        // su asiento (sin duplicar nombres).
+        if (typeof payload.name === 'string' && payload.name.trim()) {
+          existing.name = this.uniqueName(cleanName(payload.name), existing.id);
+        }
+        if (typeof payload.avatar === 'string' && payload.avatar.trim()) {
+          existing.avatar = cleanAvatar(payload.avatar);
+        }
         if (room.game) room.game = setConnected(room.game, existing.id, true);
+        this.syncHost();
         this.touch();
         return {
           ok: true,
@@ -370,7 +420,8 @@ export class RoomCore {
     };
     room.players.push(player);
     room.order.push(player.id);
-    if (room.hostId === null || room.players.length === 1) room.hostId = player.id;
+    if (room.ownerHostId === null) room.ownerHostId = player.id;
+    this.syncHost();
     this.touch();
     return {
       ok: true,
@@ -381,13 +432,17 @@ export class RoomCore {
 
   configure(playerId: string, payload: unknown): RoomResult {
     const room = this.state;
-    if (room.hostId !== playerId) {
+    if (this.effectiveHostId() !== playerId) {
       return { ok: false, error: 'Solo el anfitrión configura la sala' };
     }
     if (room.status !== 'lobby') return { ok: false, error: 'Solo se configura en el lobby' };
     const body = isRecord(payload) ? payload : {};
     const packs = isRecord(body.packs) ? body.packs : {};
     const modes = isRecord(body.modes) ? body.modes : {};
+    const houseRules = isRecord(body.houseRules) ? body.houseRules : {};
+    if (typeof houseRules.drawUntilPlayable === 'boolean') {
+      room.config.houseRules.drawUntilPlayable = houseRules.drawUntilPlayable;
+    }
     // Solo claves conocidas y booleanas: nada de inyectar campos en config.
     // Los packs se combinan entre sí y con un modo.
     for (const key of ['stack', 'swap', 'reverse', 'speed'] as const) {
@@ -412,7 +467,7 @@ export class RoomCore {
 
   start(playerId: string): RoomResult {
     const room = this.state;
-    if (room.hostId !== playerId) {
+    if (this.effectiveHostId() !== playerId) {
       return { ok: false, error: 'Solo el anfitrión inicia la partida' };
     }
     if (room.status !== 'lobby') return { ok: false, error: 'La partida ya empezó' };
@@ -427,7 +482,7 @@ export class RoomCore {
   rematch(playerId: string): RoomResult {
     const room = this.state;
     if (!room.game) return { ok: false, error: 'No hay partida' };
-    if (room.hostId !== playerId) {
+    if (this.effectiveHostId() !== playerId) {
       return { ok: false, error: 'Solo el anfitrión pide la revancha' };
     }
     if (room.status !== 'roundEnd') return { ok: false, error: 'La ronda aún no termina' };
@@ -447,7 +502,7 @@ export class RoomCore {
 
   backToLobby(playerId: string): RoomResult {
     const room = this.state;
-    if (room.hostId !== playerId) {
+    if (this.effectiveHostId() !== playerId) {
       return { ok: false, error: 'Solo el anfitrión vuelve al lobby' };
     }
     room.game = null;
@@ -477,20 +532,25 @@ export class RoomCore {
 
   kick(playerId: string, targetId: unknown): RoomResult {
     const room = this.state;
-    if (room.hostId !== playerId) {
+    if (this.effectiveHostId() !== playerId) {
       return { ok: false, error: 'Solo el anfitrión puede expulsar' };
     }
     const target =
       typeof targetId === 'string' ? room.players.find((p) => p.id === targetId) : undefined;
     if (!target) return { ok: false, error: 'Jugador no encontrado' };
-    if (target.id === room.hostId) {
+    if (target.id === playerId) {
       return { ok: false, error: 'No te puedes expulsar a ti mismo' };
+    }
+    if (target.id === room.ownerHostId) {
+      // El interino no puede quitarle la sala a su dueño ausente.
+      return { ok: false, error: 'No puedes expulsar al anfitrión de la sala' };
     }
     if (room.status !== 'lobby' && target.connected) {
       return { ok: false, error: 'En partida solo se expulsa a quien está desconectado' };
     }
     room.players = room.players.filter((p) => p.id !== target.id);
     room.order = room.order.filter((id) => id !== target.id);
+    if (!room.kickedTokens.includes(target.token)) room.kickedTokens.push(target.token);
     this.rate.delete(target.id);
     let events: GameEvent[] | undefined;
     if (room.game) {
@@ -501,6 +561,7 @@ export class RoomCore {
       }
     }
     this.syncStatus();
+    this.syncHost();
     this.touch();
     return {
       ok: true,
@@ -537,23 +598,13 @@ export class RoomCore {
   }
 
   leave(playerId: string): RoomResult {
-    const room = this.state;
-    const me = room.players.find((p) => p.id === playerId);
+    const me = this.state.players.find((p) => p.id === playerId);
     if (!me) return { ok: false, error: 'No estás en una sala' };
-    if (room.status === 'lobby') {
-      room.players = room.players.filter((p) => p.id !== playerId);
-      room.order = room.order.filter((id) => id !== playerId);
-      this.rate.delete(playerId);
-      if (room.order.length === 0) {
-        room.hostId = null;
-        this.touch();
-        return { ok: true, broadcast: true, ack: { ok: true }, deleted: true };
-      }
-      if (room.hostId === playerId) room.hostId = room.order[0];
-      this.touch();
-      return { ok: true, broadcast: true, ack: { ok: true } };
-    }
-    // En partida, salir = desconectarse (puede volver con su link).
+    // Salir al menú NO borra el asiento ni el token, en lobby ni en
+    // partida: puede regresar con el link/código y recuperar su lugar
+    // (y su mano). Si era el anfitrión, otro conectado queda de interino
+    // mientras tanto y él recupera el rol al volver. Solo la expulsión
+    // por el anfitrión o que la sala expire impiden el regreso.
     return this.markDisconnected(me);
   }
 
@@ -577,8 +628,30 @@ export class RoomCore {
     if (this.state.game) {
       this.state.game = setConnected(this.state.game, player.id, false);
     }
+    this.syncHost();
     this.touch();
     return { ok: true, broadcast: true, ack: { ok: true } };
+  }
+
+  /**
+   * Anfitrión efectivo: el dueño si está conectado; si salió o se
+   * desconectó, el primer jugador conectado en orden de llegada actúa
+   * de interino (configura, inicia, revancha, expulsa desconectados).
+   * Sin nadie conectado, el rol queda en el dueño ausente.
+   */
+  effectiveHostId(): string | null {
+    const room = this.state;
+    const owner = room.players.find((p) => p.id === room.ownerHostId);
+    if (owner?.connected) return owner.id;
+    for (const id of room.order) {
+      const player = room.players.find((p) => p.id === id);
+      if (player?.connected) return player.id;
+    }
+    return room.ownerHostId ?? room.order[0] ?? null;
+  }
+
+  private syncHost(): void {
+    this.state.hostId = this.effectiveHostId();
   }
 
   private syncStatus(): void {
@@ -637,6 +710,11 @@ function normalizeConfig(raw: unknown): GameConfig {
   if (isRecord(raw.modes)) {
     for (const key of ['liar', 'noMercy'] as const) {
       if (typeof raw.modes[key] === 'boolean') config.modes[key] = raw.modes[key];
+    }
+  }
+  if (isRecord(raw.houseRules)) {
+    if (typeof raw.houseRules.drawUntilPlayable === 'boolean') {
+      config.houseRules.drawUntilPlayable = raw.houseRules.drawUntilPlayable;
     }
   }
   if (typeof raw.handSize === 'number' && Number.isFinite(raw.handSize)) {
