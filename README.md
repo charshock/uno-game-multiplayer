@@ -2,7 +2,8 @@
 
 Juego web de cartas tipo UNO para jugar con familia y amigos: salas por
 link/código sin registro, 2 a 10 jugadores humanos, clásico completo de
-112 cartas con apilar +2 y +4, botón ¡Una! y cachar, chat con emojis,
+112 cartas con apilar +2 y +4, botón ¡Una! y cachar, chat y reacciones
+😀 a un toque,
 reconexión automática y revancha. Además: 4 packs activables en el lobby
 (Stack, Swap, Reverse, Speed), modo mentiroso/sucio y modo Sin piedad
 (No Mercy). Nombre provisional: cuando Char pase su nick se cambia en
@@ -25,6 +26,8 @@ scripts/
   prueba-cloudflare.mjs       Prueba en vivo contra wrangler dev
   prueba-modos-cloudflare.mjs Mentiroso (verdad+mentira) y Sin piedad (7, 0, +10, eliminación) en vivo
   prueba-salida-host.mjs      Host sale/regresa (lobby y partida), interino y regla de casa en vivo
+  prueba-expulsiones-reacciones.mjs Sacar desconectado/conectado y reacciones en vivo
+  screenshots-expulsiones.mjs Capturas: desconectado con botón Sacar y reacciones
   screenshots-cambios.mjs     Capturas del interruptor de regla, botón de menú y regreso a la sala
   screenshots.mjs             Capturas reales con Chromium headless (4 jugadores por UI)
   screenshots-fases.mjs       Capturas de packs y mentiroso
@@ -34,7 +37,7 @@ screenshots/        Capturas de celular y escritorio
 
 ## Correr en local
 
-Requiere Node 22+.
+Requiere Node 22.19+ (recomendado 24 LTS; Wrangler exige ≥22.19).
 
 ```bash
 npm install
@@ -135,9 +138,27 @@ Ningún secreto en el repo.
   queda de **anfitrión interino** (configura, inicia, revancha) y el
   dueño recupera el rol al volver; el interino no puede expulsar al
   dueño. Solo la expulsión por el anfitrión (su token ya no puede
-  volver) o que la sala expire (30 min sin nadie conectado / 2 h de
-  inactividad) impiden el regreso. El menú inicial ofrece «Volver a tu
-  sala» con el asiento guardado.
+  volver a esa partida) o que la sala expire (30 min sin nadie
+  conectado / 2 h de inactividad) impiden el regreso. El menú inicial
+  ofrece «Volver a tu sala» con el asiento guardado.
+- **Sacar a un jugador que traba la partida** 🚪: si alguien se
+  desconecta en su turno, la mesa lo dice («Esperando a X…») y el
+  anfitrión efectivo ve un botón **🚪 Sacar** grande en su tarjeta (en
+  partida también puede sacar a un conectado, con confirmación; el
+  interino no puede sacar al dueño). Al sacarlo, **sus cartas regresan
+  al mazo y se rebarajan**, el turno avanza al siguiente vivo si era el
+  suyo (el castigo pendiente lo enfrenta ese siguiente), hay aviso en
+  la mesa y en el chat, y si quedan 2 la ronda termina con ganador. El
+  sacado no vuelve con su token a esa partida; en el lobby de la
+  siguiente ronda el bloqueo se levanta y el anfitrión decide si lo
+  deja entrar de nuevo como jugador nuevo.
+- **Reacciones a un toque** 😀: botón flotante redondo en la esquina de
+  la mesa (y del lobby) que despliega 8 reacciones rápidas
+  (😂 😱 😡 👏 🔥 💀 🤥 🎉) en una fila flotante semitransparente, sin
+  quitarle espacio al juego ni tapar tu mano. La elegida vuela grande
+  sobre el avatar de quien la mandó y se desvanece; no va al historial
+  del chat y tiene rate-limit suave anti-spam. El chat sigue en su
+  botón 💬 de siempre.
 - Servidor autoritativo: cada cliente solo recibe sus propias cartas.
 
 ## Fases 2-4: packs y modos (se activan en el lobby)

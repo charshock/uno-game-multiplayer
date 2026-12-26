@@ -125,7 +125,7 @@ export type GameEventMsg =
   | { type: 'unoCaught'; playerId: string; targetId: string }
   | { type: 'handsSwapped'; playerId: string; targetId: string }
   | { type: 'reshuffled' }
-  | { type: 'playerRemoved'; playerId: string }
+  | { type: 'playerRemoved'; playerId: string; cardsReturned: number }
   | { type: 'roundEnded'; winnerId: string; points: number }
   | { type: 'turnChanged'; playerId: string }
   // Modo mentiroso
@@ -140,3 +140,13 @@ export type GameEventMsg =
   | { type: 'cardSwapped'; playerId: string; targetId: string }
   | { type: 'speedChain'; playerId: string; remaining: number }
   | { type: 'penaltyReturned'; playerId: string; targetId: string; amount: number };
+
+/** Reacción rápida 😀 que vuela sobre el avatar (no va al chat). */
+export interface ReactionMsg {
+  id: string;
+  playerId: string;
+  name: string;
+  avatar: string;
+  emoji: string;
+  at: number;
+}

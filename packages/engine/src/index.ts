@@ -188,7 +188,7 @@ export type GameEvent =
   | { type: 'unoCaught'; playerId: string; targetId: string }
   | { type: 'handsSwapped'; playerId: string; targetId: string }
   | { type: 'reshuffled' }
-  | { type: 'playerRemoved'; playerId: string }
+  | { type: 'playerRemoved'; playerId: string; cardsReturned: number }
   | { type: 'roundEnded'; winnerId: string; points: number }
   | { type: 'turnChanged'; playerId: string }
   // Modo mentiroso: liarPlayed lleva SOLO el anuncio, nunca la carta real.
@@ -1394,14 +1394,41 @@ function applyActionInner(input: GameState, action: Action): ApplyResult {
   return { error: 'Acción desconocida' };
 }
 
-// ---------- Retirar jugador (expulsión, SDD §6.5) ----------
+// ---------- Retirar jugador (expulsión por el anfitrión) ----------
+// Sacar a alguien (desconectado que traba la partida o conectado que ya
+// no va a seguir) nunca pierde cartas: su mano regresa al mazo de robo
+// y se rebaraja. Si era su turno, el turno avanza al siguiente vivo en
+// la dirección del juego; el castigo pendiente lo enfrenta ese
+// siguiente. Si quedan menos de 2 vivos, la ronda termina con ganador.
 export function removePlayer(input: GameState, playerId: string): ApplyResult {
   const state = clone(input);
   ensureDefaults(state);
   const events: GameEvent[] = [];
   const idx = state.players.findIndex((p) => p.id === playerId);
   if (idx === -1) return { error: 'Jugador no encontrado' };
+  const removed = state.players[idx];
   const wasTurn = state.turnIndex === idx;
+  const turnPlayerId = state.players[state.turnIndex]?.id;
+  // Siguiente vivo con cartas en la dirección del juego, calculado antes
+  // de retirar: con dirección -1 el siguiente es el de atrás, no el que
+  // ocupa el índice tras el splice.
+  let nextTurnId: string | null = null;
+  if (wasTurn) {
+    const n = state.players.length;
+    for (let step = 1; step <= n; step++) {
+      const cand = state.players[(((idx + step * state.direction) % n) + n) % n];
+      if (cand.id !== playerId && !cand.eliminated && cand.hand.length > 0) {
+        nextTurnId = cand.id;
+        break;
+      }
+    }
+  }
+  // Sus cartas regresan al mazo y se rebaraja todo junto.
+  const cardsReturned = removed.hand.length;
+  if (cardsReturned > 0) {
+    state.drawPile = shuffle([...state.drawPile, ...removed.hand], state);
+    removed.hand = [];
+  }
   state.players.splice(idx, 1);
   delete state.scores[playerId];
   if (state.unoWindow?.playerId === playerId) state.unoWindow = null;
@@ -1414,7 +1441,7 @@ export function removePlayer(input: GameState, playerId: string): ApplyResult {
     state.faceDownTop = { ...state.liarPending.announced };
     state.liarPending = null;
   }
-  events.push({ type: 'playerRemoved', playerId });
+  events.push({ type: 'playerRemoved', playerId, cardsReturned });
   const alive = alivePlayers(state);
   if (alive.length < 2) {
     if (alive.length === 1 && state.phase !== 'roundEnd') {
@@ -1424,17 +1451,23 @@ export function removePlayer(input: GameState, playerId: string): ApplyResult {
     }
     return { state, events };
   }
-  if (idx < state.turnIndex) state.turnIndex--;
-  if (state.turnIndex >= state.players.length) state.turnIndex = 0;
+  if (state.phase === 'roundEnd') return { state, events };
   if (wasTurn) {
-    // El siguiente jugador ocupó el índice; si quedó castigo pendiente lo
-    // enfrenta. La cadena speed del retirado se cancela.
+    // El turno avanza al siguiente vivo; si quedó castigo pendiente lo
+    // enfrenta él. La cadena speed y el robo del retirado se cancelan.
+    const nextIdx = state.players.findIndex((p) => p.id === nextTurnId);
+    state.turnIndex = nextIdx === -1 ? 0 : nextIdx;
     state.phase = state.pendingDraw > 0 ? 'awaitingStack' : 'awaitingPlay';
     state.drawnCardId = null;
     state.drawnCount = 0;
     state.speedRemaining = 0;
+  } else {
+    // El turno se queda con quien lo tenía (su índice pudo moverse).
+    const keepIdx = state.players.findIndex((p) => p.id === turnPlayerId);
+    if (keepIdx !== -1) state.turnIndex = keepIdx;
   }
-  // El turno nunca debe quedar en un eliminado ni en una mano vacía.
+  // El turno nunca debe quedar en un eliminado ni en una mano vacía
+  // (p. ej. el ganador esperando castigo quedó solo con eliminados).
   const turnPlayer = state.players[state.turnIndex];
   if (turnPlayer.eliminated || turnPlayer.hand.length === 0) {
     let cursor = state.turnIndex;

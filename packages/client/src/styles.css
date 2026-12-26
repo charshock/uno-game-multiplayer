@@ -117,7 +117,10 @@ body {
   box-shadow: 0 0 0 3px rgba(255,211,42,.35), 0 0 34px rgba(255,211,42,.55);
   transform: translateY(-4px) scale(1.05);
 }
-.player-chip.offline { opacity: .55; filter: grayscale(.8); }
+.player-chip.offline { border-style: dashed; border-color: rgba(255,255,255,.35); }
+.player-chip.offline .player-avatar,
+.player-chip.offline .player-name,
+.player-chip.offline .card-count { opacity: .5; filter: grayscale(.9); }
 .player-avatar {
   font-size: 2rem; width: 54px; height: 54px; border-radius: 999px;
   display: grid; place-items: center;
@@ -592,4 +595,80 @@ body {
   border: 4px solid #fff; border-radius: 999px; padding: 16px 34px;
   box-shadow: 0 24px 60px rgba(108,43,217,.65);
   animation: bannerZoom .55s cubic-bezier(.34,1.8,.64,1) both;
+}
+
+/* ---------- Sacar jugador y espera de desconectado 🚪💤 ---------- */
+.kick-btn {
+  margin-top: 5px; min-height: 36px; padding: 6px 14px;
+  background: linear-gradient(180deg, #ff6b81, #c0392b);
+  border: 2px solid #fff; border-radius: 999px;
+  color: #fff; font-size: .8rem; font-weight: 900; white-space: nowrap;
+  box-shadow: 0 5px 0 #7a0d18, 0 10px 22px rgba(192,57,43,.55);
+  transition: transform .12s ease, filter .12s ease;
+}
+.kick-btn:hover { filter: brightness(1.12); transform: translateY(-1px) scale(1.05); }
+.kick-btn:active { transform: translateY(3px); box-shadow: 0 2px 0 #7a0d18; }
+.waiting-offline {
+  background: rgba(11,16,38,.88); border: 2px dashed #ffd32a;
+  border-radius: 18px; padding: 9px 16px; max-width: 94%;
+  font-weight: 900; font-size: .95rem; text-align: center; color: #ffe89a;
+  box-shadow: 0 14px 34px rgba(0,0,0,.5);
+  animation: wobble .7s ease-in-out infinite alternate;
+}
+
+/* ---------- Reacciones a un toque 😀 ---------- */
+.reaction-fab-wrap {
+  position: fixed; right: 12px; bottom: 196px; z-index: 45;
+  display: flex; flex-direction: column; align-items: flex-end; gap: 10px;
+  pointer-events: none;
+}
+.reaction-fab-wrap.in-lobby { bottom: 22px; }
+.reaction-fab {
+  pointer-events: auto;
+  width: 58px; height: 58px; border-radius: 999px;
+  display: grid; place-items: center; font-size: 1.9rem; line-height: 1;
+  background: linear-gradient(180deg, rgba(255,226,89,.96), rgba(255,167,81,.96));
+  border: 3px solid #fff; color: #3a2503; font-weight: 900;
+  box-shadow: 0 7px 0 rgba(178,95,0,.9), 0 18px 38px rgba(0,0,0,.5);
+  transition: transform .15s cubic-bezier(.34,1.56,.64,1), filter .15s;
+}
+.reaction-fab:hover { transform: scale(1.1) rotate(-5deg); filter: brightness(1.06); }
+.reaction-fab:active { transform: translateY(4px) scale(.96); }
+.reaction-fab.open { font-size: 1.35rem; background: linear-gradient(180deg, #ff6b81, #e84118); color: #fff; }
+.reaction-picker {
+  pointer-events: auto; position: relative; z-index: 46;
+  display: grid; grid-template-columns: repeat(4, 54px); gap: 6px;
+  padding: 10px; border-radius: 26px;
+  background: rgba(11,16,38,.72); border: 1.5px solid rgba(255,255,255,.35);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 24px 54px rgba(0,0,0,.6);
+}
+.reaction-option {
+  width: 54px; height: 54px; border-radius: 999px;
+  display: grid; place-items: center; font-size: 1.95rem; line-height: 1;
+  background: rgba(255,255,255,.1); border: 2px solid transparent;
+  transition: transform .13s cubic-bezier(.34,1.56,.64,1), background .13s, border-color .13s;
+}
+.reaction-option:hover { transform: scale(1.22) rotate(-6deg); background: rgba(255,211,42,.25); border-color: var(--gold); }
+.reaction-option:active { transform: scale(.92); }
+.reaction-bubble {
+  position: absolute; z-index: 30; top: 4px; left: 50%;
+  font-size: 2.7rem; line-height: 1; pointer-events: none;
+  filter: drop-shadow(0 10px 16px rgba(0,0,0,.6));
+  animation: reactionPop 2.4s cubic-bezier(.34,1.56,.64,1) both;
+}
+@keyframes reactionPop {
+  0% { transform: translate(-50%, 18px) scale(.3) rotate(-14deg); opacity: 0; }
+  16% { transform: translate(-50%, -2px) scale(1.35) rotate(7deg); opacity: 1; }
+  30% { transform: translate(-50%, -8px) scale(1) rotate(-4deg); }
+  55% { transform: translate(-50%, -16px) scale(1.08) rotate(4deg); opacity: 1; }
+  100% { transform: translate(-50%, -38px) scale(.95) rotate(-6deg); opacity: 0; }
+}
+@media (max-width: 640px) {
+  .reaction-fab-wrap { right: 10px; bottom: 186px; }
+  .reaction-fab-wrap.in-lobby { bottom: 18px; }
+  .reaction-fab { width: 54px; height: 54px; font-size: 1.75rem; }
+  .reaction-picker { grid-template-columns: repeat(4, 50px); }
+  .reaction-option { width: 50px; height: 50px; font-size: 1.8rem; }
+  .waiting-offline { font-size: .86rem; }
 }

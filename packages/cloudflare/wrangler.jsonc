@@ -9,7 +9,7 @@
   // Sin nodejs_compat: el código usa solo APIs web estándar.
 
   // Cliente React compilado, servido por el mismo Worker.
-  // Antes de desplegar hay que compilar: npm run build (en la raíz).
+  // Antes de desplegar hay que compilar: npm run build:cf (en la raíz; `npm run deploy` ya lo hace).
   "assets": {
     "directory": "../client/dist",
     "binding": "ASSETS",

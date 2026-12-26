@@ -151,6 +151,7 @@ export function createAppServer(): AppServer {
       pushToRoom(room, 'game:events', result.events);
     }
     if (result.chatMessage) pushToRoom(room, 'chat:message', result.chatMessage);
+    if (result.reaction) pushToRoom(room, 'room:reaction', result.reaction);
     if (result.deleted) {
       rooms.delete(room.state.code);
       socketsByRoom.delete(room.state.code);
@@ -258,6 +259,7 @@ export function createAppServer(): AppServer {
         'game:action',
         'host:kick',
         'chat:send',
+        'reaction:send',
         'room:leave',
       ];
       if (!known.includes(event)) return fail('Evento desconocido');
@@ -304,6 +306,9 @@ export function createAppServer(): AppServer {
         }
         case 'chat:send':
           result = room.chat(playerId, payload);
+          break;
+        case 'reaction:send':
+          result = room.reaction(playerId, payload);
           break;
         case 'room:leave': {
           result = room.leave(playerId);
