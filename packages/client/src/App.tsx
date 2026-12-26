@@ -417,8 +417,6 @@ export default function App() {
   const [savedSession, setSavedSession] = useState<Session | null>(() => latestSession());
   const [turnTick, setTurnTick] = useState(0);
   const turnTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const handRef = useRef<HTMLDivElement>(null);
-  const [handScroll, setHandScroll] = useState({ canLeft: false, canRight: false });
   const chatEndRef = useRef<HTMLDivElement>(null);
   const playSound = useSounds(soundOn);
   const viewRef = useRef<RoomView | null>(null);
@@ -834,25 +832,6 @@ export default function App() {
   const turnDeadlineAt = game?.turnDeadlineAt ?? null;
   const turnRemaining = turnDeadlineAt ? Math.max(0, Math.ceil((turnDeadlineAt - Date.now()) / 1000)) : 0;
   const turnIsWarning = turnRemaining > 0 && turnRemaining <= 7;
-
-  const scrollHand = useCallback((dir: -1 | 1) => {
-    const el = handRef.current;
-    if (!el) return;
-    el.scrollBy({ left: dir * 170, behavior: 'smooth' });
-  }, []);
-
-  const handleHandScroll = useCallback(() => {
-    const el = handRef.current;
-    if (!el) return;
-    setHandScroll({
-      canLeft: el.scrollLeft > 10,
-      canRight: el.scrollLeft < el.scrollWidth - el.clientWidth - 10,
-    });
-  }, []);
-
-  useEffect(() => {
-    handleHandScroll();
-  }, [game?.yourHand.length]);
 
   const confetti = useMemo(
     () => Array.from({ length: 70 }, (_, i) => ({
@@ -1363,64 +1342,39 @@ export default function App() {
             </div>
             {(() => {
               const handCount = game.yourHand.length;
-              const cardW = 84;
-              const defaultGap = 58; // 84px carta − 26px solapamiento por defecto
-              const maxHandW = 720; // ancho objetivo para que quepa sin scroll
-              let gap = defaultGap;
+              // Solape adaptable: con pocas cartas, el clásico de siempre
+              // (26 px); con muchas, se apreta hasta 54 px para que la mano
+              // quepa en pantalla. Sin contenedor que recorte el glow ni
+              // flechas: la fila conserva el aspecto de siempre.
+              const maxW = 900;
+              let overlap = 26;
               if (handCount > 1) {
-                gap = Math.min(defaultGap, Math.max(14, (maxHandW - cardW) / (handCount - 1)));
+                const gap = Math.min(58, Math.max(30, (maxW - 84) / (handCount - 1)));
+                overlap = 84 - gap;
               }
-              const overlap = cardW - gap;
               return (
-                <div className="relative px-6 pt-7 pb-4">
-                  <button
-                    className={`hand-scroll hand-scroll-left ${handScroll.canLeft ? '' : 'opacity-30 pointer-events-none'}`}
-                    onClick={() => scrollHand(-1)}
-                    disabled={!handScroll.canLeft}
-                    aria-label="Desplazar mano a la izquierda"
-                  >
-                    ◀
-                  </button>
-                  <div
-                    ref={handRef}
-                    className="hand-container overflow-x-auto no-scrollbar px-2 sm:px-4"
-                    onScroll={handleHandScroll}
-                  >
-                    <AnimatePresence initial={false}>
-                      {game.yourHand.map((card, i) => {
-                        const playable = game.legalCardIds.includes(card.id) && view.status === 'playing';
-                        return (
-                          <motion.div key={card.id} layout
-                            initial={{ y: -60, opacity: 0, rotate: -12 }}
-                            animate={{ y: 0, opacity: 1, rotate: 0 }}
-                            exit={{ y: -90, opacity: 0, scale: 1.25, rotate: 10 }}
-                            transition={{ type: 'spring', stiffness: 380, damping: 24, delay: Math.min(i * 0.03, 0.3) }}
-                            className={`flex-none hand-snap`}
-                            style={{
-                              zIndex: playable ? 3 : 1,
-                              marginLeft: i === 0 ? 0 : -overlap,
-                            }}
-                          >
-                            <GameCard card={card}
-                              className={`hand-card ${playable ? 'playable' : myTurn ? 'dim' : ''}`}
-                              onClick={() => onCardTap(card)} />
-                          </motion.div>
-                        );
-                      })}
-                    </AnimatePresence>
-                  </div>
-                  <button
-                    className={`hand-scroll hand-scroll-right ${handScroll.canRight ? '' : 'opacity-30 pointer-events-none'}`}
-                    onClick={() => scrollHand(1)}
-                    disabled={!handScroll.canRight}
-                    aria-label="Desplazar mano a la derecha"
-                  >
-                    ▶
-                  </button>
-                  <div className="flex justify-center gap-1 mt-2 text-xs font-bold text-white/60">
-                    {handScroll.canLeft && <span className="hand-scroll-hint">⟵ más cartas a la izquierda</span>}
-                    {handScroll.canRight && <span className="hand-scroll-hint">más cartas a la derecha ⟶</span>}
-                  </div>
+                <div
+                  className="flex overflow-x-auto no-scrollbar px-6 pt-9 pb-3 justify-start sm:justify-center"
+                  style={{ '--hand-overlap': `-${overlap}px` } as React.CSSProperties}
+                >
+                  <AnimatePresence initial={false}>
+                    {game.yourHand.map((card, i) => {
+                      const playable = game.legalCardIds.includes(card.id) && view.status === 'playing';
+                      return (
+                        <motion.div key={card.id} layout
+                          initial={{ y: -60, opacity: 0, rotate: -12 }}
+                          animate={{ y: 0, opacity: 1, rotate: 0 }}
+                          exit={{ y: -90, opacity: 0, scale: 1.25, rotate: 10 }}
+                          transition={{ type: 'spring', stiffness: 380, damping: 24, delay: Math.min(i * 0.03, 0.3) }}
+                          className="flex-none"
+                          style={{ zIndex: playable ? 3 : 1 }}>
+                          <GameCard card={card}
+                            className={`hand-card ${playable ? 'playable' : myTurn ? 'dim' : ''}`}
+                            onClick={() => onCardTap(card)} />
+                        </motion.div>
+                      );
+                    })}
+                  </AnimatePresence>
                 </div>
               );
             })()}
