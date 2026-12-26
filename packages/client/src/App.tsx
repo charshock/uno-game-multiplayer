@@ -1353,8 +1353,12 @@ export default function App() {
                 overlap = 84 - gap;
               }
               return (
+                // Centrado seguro: el hijo w-max crece con la fila, así al
+                // desbordar se scrollea desde el inicio (con justify-center
+                // directo, las primeras cartas quedan fuera de alcance).
+                <div className="overflow-x-auto no-scrollbar">
                 <div
-                  className="flex overflow-x-auto no-scrollbar px-6 pt-9 pb-3 justify-start sm:justify-center"
+                  className="flex w-max min-w-full justify-center px-6 pt-9 pb-3"
                   style={{ '--hand-overlap': `-${overlap}px` } as React.CSSProperties}
                 >
                   <AnimatePresence initial={false}>
@@ -1375,6 +1379,7 @@ export default function App() {
                       );
                     })}
                   </AnimatePresence>
+                </div>
                 </div>
               );
             })()}
