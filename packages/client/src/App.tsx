@@ -3,10 +3,12 @@ import { UnaTransport } from './transport';
 import { motion, AnimatePresence } from 'motion/react';
 import type { Card, CardKind, Color } from '@una/engine';
 import { GAME_NAME, GAME_TAGLINE } from './config';
-import type { Announcement, ChatMessage, GameEventMsg, GameView, HouseRulesConfig, ModesConfig, PacksConfig, RoomView } from './types';
+import type { Announcement, ChatMessage, GameEventMsg, GameView, HouseRulesConfig, ModesConfig, PacksConfig, ReactionMsg, RoomView } from './types';
 
 const AVATARS = ['🦊', '🐼', '🦁', '🐸', '🦄', '🐙', '🦉', '🐯', '🦖', '🐰', '🤖', '👽'];
 const QUICK_EMOJIS = ['😂', '😱', '🔥', '👏', '😈', '🥳', '💀', '❤️', '🎉', '🙈'];
+/** Reacciones a un toque (botón flotante 😀), espejo de la lista del servidor. */
+const REACTIONS = ['😂', '😱', '😡', '👏', '🔥', '💀', '🤥', '🎉'];
 const COLOR_NAMES: Record<Color, string> = { red: 'ROJO', yellow: 'AMARILLO', green: 'VERDE', blue: 'AZUL' };
 const COLOR_HEX: Record<Color, string> = { red: '#e84118', yellow: '#f39c12', green: '#079992', blue: '#1e3791' };
 
@@ -66,6 +68,7 @@ function latestSession(): Session | null {
 }
 interface Toast { id: number; text: string }
 interface FloatEmoji { id: number; emoji: string; left: number }
+interface ActiveReaction { id: string; playerId: string; emoji: string }
 
 /** Selector en pasos: objetivo → carta a entregar → color, o el farol mentiroso. */
 type PickerState =
@@ -403,6 +406,8 @@ export default function App() {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [floats, setFloats] = useState<FloatEmoji[]>([]);
   const [chatOpen, setChatOpen] = useState(false);
+  const [reactionsOpen, setReactionsOpen] = useState(false);
+  const [reactions, setReactions] = useState<ActiveReaction[]>([]);
   const [chatText, setChatText] = useState('');
   const [unread, setUnread] = useState(0);
   const [soundOn, setSoundOn] = useState(true);
@@ -487,6 +492,10 @@ export default function App() {
           toast(`⏱️ Se pasó de tiempo: ${playerName(ev.playerId)} robó 1 carta`);
         }
         if (ev.type === 'roundEnded') playSoundRef.current('win');
+        if (ev.type === 'playerRemoved') {
+          playSoundRef.current('draw');
+          toast(`🚪 ${playerName(ev.playerId)} salió de la partida: sus ${ev.cardsReturned} carta${ev.cardsReturned === 1 ? '' : 's'} volvieron al mazo 🃏`);
+        }
         // Modo mentiroso 🤫
         if (ev.type === 'liarPlayed') {
           playSoundRef.current('shh');
@@ -543,6 +552,12 @@ export default function App() {
           toast(`↩️ ¡${playerName(ev.playerId)} le devolvió el castigo a ${playerName(ev.targetId)}! +${ev.amount}`);
         }
       }
+    });
+    socket.on('room:reaction', (r: ReactionMsg) => {
+      playSoundRef.current('chat');
+      setReactions((prev) => [...prev.filter((x) => x.playerId !== r.playerId).slice(-9),
+        { id: r.id, playerId: r.playerId, emoji: r.emoji }]);
+      setTimeout(() => setReactions((prev) => prev.filter((x) => x.id !== r.id)), 2400);
     });
     socket.on('room:kicked', (payload: { error: string }) => {
       // La sesión se conserva en el mapa: si intenta volver con el
@@ -632,6 +647,7 @@ export default function App() {
     }
     setPicker(null);
     setChatOpen(false);
+    setReactionsOpen(false);
     setView(null);
     setJoinCode(code);
     if (session) setSavedSession(session);
@@ -781,6 +797,27 @@ export default function App() {
     if (!res.ok) toast(res.error ?? 'No se pudo enviar');
   }
 
+  async function sendReaction(emoji: string) {
+    setReactionsOpen(false);
+    const res = await emitAck('reaction:send', { emoji });
+    if (!res.ok) toast(res.error ?? 'No se pudo reaccionar');
+  }
+
+  /** Sacar a un jugador (desconectado que traba o conectado), con confirmación. */
+  function kickPlayer(p: { id: string; name: string; connected: boolean; cardCount: number }) {
+    const inGame = view?.status === 'playing';
+    const text = inGame
+      ? p.connected
+        ? `¿Sacar a ${p.name} de la partida? Sus ${p.cardCount} cartas regresan al mazo y ya no podrá volver a esta ronda.`
+        : `¿Sacar a ${p.name}? Está desconectado: sus ${p.cardCount} cartas regresan al mazo y la partida sigue sin él.`
+      : `¿Sacar a ${p.name} de la sala?`;
+    if (!confirm(text)) return;
+    void emitAck('host:kick', { targetId: p.id })
+      .then((r) => { if (!r.ok) toast(r.error ?? 'No se pudo sacar'); });
+  }
+
+  const reactionFor = (playerId: string) => reactions.find((r) => r.playerId === playerId);
+
   const me = view?.players.find((p) => p.id === view.youId);
   const isHost = view?.hostId === view?.youId;
   const game = view?.game;
@@ -828,10 +865,13 @@ export default function App() {
   const topFaceDown = game?.topCardFaceDown ?? false;
   const canChallenge = view?.status === 'playing' && !!liarPending
     && liarPending.playerId !== view.youId && !me?.eliminated;
-  const turnPlayerName = view?.players.find((p) => p.id === game?.turnPlayerId)?.name ?? '…';
+  const turnPlayer = view?.players.find((p) => p.id === game?.turnPlayerId);
+  const turnPlayerName = turnPlayer?.name ?? '…';
   const turnDeadlineAt = game?.turnDeadlineAt ?? null;
   const turnRemaining = turnDeadlineAt ? Math.max(0, Math.ceil((turnDeadlineAt - Date.now()) / 1000)) : 0;
   const turnIsWarning = turnRemaining > 0 && turnRemaining <= 7;
+  const waitingOffline = view?.status === 'playing' && turnPlayer && !turnPlayer.connected
+    && !turnPlayer.eliminated ? turnPlayer : null;
 
   const confetti = useMemo(
     () => Array.from({ length: 70 }, (_, i) => ({
@@ -969,6 +1009,11 @@ export default function App() {
                 <motion.div key={p.id} layout initial={{ scale: 0, rotate: -10 }} animate={{ scale: 1, rotate: 0 }}
                   exit={{ scale: 0 }} transition={{ type: 'spring', stiffness: 320, damping: 18 }}
                   className="panel !rounded-3xl px-4 py-3 flex flex-col items-center min-w-[104px] relative">
+                  {reactionFor(p.id) && (
+                    <span key={reactionFor(p.id)!.id} className="reaction-bubble" aria-hidden>
+                      {reactionFor(p.id)!.emoji}
+                    </span>
+                  )}
                   <span className="player-avatar">{p.avatar}</span>
                   <span className="font-black mt-1 max-w-[110px] truncate">{p.name}</span>
                   <span className="text-xs font-bold text-white/65">
@@ -983,7 +1028,8 @@ export default function App() {
                   {isHost && p.id !== view.youId && !p.isOwnerHost && (
                     <button className="absolute top-1.5 right-2 text-white/60 hover:text-red-300 font-black"
                       title={`Sacar a ${p.name}`}
-                      onClick={() => void emitAck('host:kick', { targetId: p.id }).then((r) => { if (!r.ok) toast(r.error ?? 'No se pudo'); })}>
+                      aria-label={`Sacar a ${p.name} de la sala`}
+                      onClick={() => kickPlayer(p)}>
                       ✕
                     </button>
                   )}
@@ -1107,8 +1153,13 @@ export default function App() {
           <div className="flex gap-2 overflow-x-auto no-scrollbar py-2 px-1 justify-start sm:justify-center">
             {opponents.map((p) => (
               <div key={p.id} className={`player-chip ${game.turnPlayerId === p.id && !p.eliminated ? 'turn' : ''} ${p.connected ? '' : 'offline'} ${p.eliminated ? 'eliminated' : ''} ${modes.noMercy && !p.eliminated && p.cardCount >= 20 ? 'danger' : ''}`}>
+                {reactionFor(p.id) && (
+                  <span key={reactionFor(p.id)!.id} className="reaction-bubble" aria-hidden>
+                    {reactionFor(p.id)!.emoji}
+                  </span>
+                )}
                 <span className="player-avatar">{p.eliminated ? '💀' : p.avatar}</span>
-                <span className={`font-black text-sm max-w-[84px] truncate ${p.eliminated ? 'line-through' : ''}`}>
+                <span className={`player-name font-black text-sm max-w-[84px] truncate ${p.eliminated ? 'line-through' : ''}`}>
                   {p.isHost ? '👑 ' : ''}{p.name}
                 </span>
                 {p.eliminated ? (
@@ -1129,14 +1180,14 @@ export default function App() {
                     {game.unoWindow.called ? '¡UNA!' : '¿UNA?'}
                   </span>
                 )}
-                {isHost && !p.connected && !p.isOwnerHost && view.status === 'playing' && (
-                  <button className="mt-1 text-[11px] font-black bg-red-500/80 hover:bg-red-500 rounded-full px-2 py-0.5"
-                    onClick={() => {
-                      if (confirm(`¿Sacar a ${p.name} de la partida?`)) {
-                        void emitAck('host:kick', { targetId: p.id }).then((r) => { if (!r.ok) toast(r.error ?? 'No se pudo'); });
-                      }
-                    }}>
-                    Sacar
+                {isHost && !p.isOwnerHost && view.status === 'playing' && !p.eliminated && (
+                  <button type="button" className="kick-btn"
+                    aria-label={`Sacar a ${p.name} de la partida`}
+                    title={p.connected
+                      ? `Sacar a ${p.name}: sus cartas regresan al mazo`
+                      : `${p.name} está desconectado: sácalo y la partida sigue`}
+                    onClick={() => kickPlayer(p)}>
+                    🚪 Sacar
                   </button>
                 )}
               </div>
@@ -1192,6 +1243,14 @@ export default function App() {
             </div>
 
             <div className="min-h-12 flex flex-col items-center justify-center gap-2 pt-2">
+              {waitingOffline && (
+                <div className="waiting-offline" role="status">
+                  💤 Esperando a {waitingOffline.name}… está desconectado y es su turno.
+                  {isHost
+                    ? ' Tú eres el anfitrión: toca 🚪 Sacar en su tarjeta y la partida sigue (sus cartas vuelven al mazo).'
+                    : ' El anfitrión puede sacarlo para seguir jugando.'}
+                </div>
+              )}
               {game.pendingDraw > 0 && view.status === 'playing' && (
                 <div className={`pending-badge ${game.pendingDraw >= 10 ? 'huge' : ''}`}
                   style={{ transform: `scale(${1 + Math.min(game.pendingDraw, 20) * 0.02})` }}>
@@ -1326,7 +1385,14 @@ export default function App() {
           {/* Mi mano */}
           <div className="mt-auto">
             <div className="flex items-center justify-center gap-2 font-black flex-wrap">
-              <span className="player-avatar !w-10 !h-10 !text-xl">{me?.eliminated ? '💀' : me?.avatar}</span>
+              <span className="relative inline-grid place-items-center">
+                {me && reactionFor(me.id) && (
+                  <span key={reactionFor(me.id)!.id} className="reaction-bubble" aria-hidden>
+                    {reactionFor(me.id)!.emoji}
+                  </span>
+                )}
+                <span className="player-avatar !w-10 !h-10 !text-xl">{me?.eliminated ? '💀' : me?.avatar}</span>
+              </span>
               <span className={me?.eliminated ? 'line-through' : ''}>{me?.name} (tú)</span>
               <span className={`card-count ${modes.noMercy && !me?.eliminated && game.yourHand.length >= 20 ? 'danger-count' : ''}`}>
                 🃏 {game.yourHand.length}
@@ -1776,6 +1842,41 @@ export default function App() {
           </motion.div>
         )}
       </AnimatePresence>
+
+      {/* Reacciones a un toque 😀: flota sobre la mesa sin quitarle espacio */}
+      <div className={`reaction-fab-wrap ${view.status === 'lobby' ? 'in-lobby' : ''}`}>
+        <AnimatePresence>
+          {reactionsOpen && (
+            <>
+              <motion.button type="button" aria-label="Cerrar reacciones"
+                className="fixed inset-0 z-40 cursor-default bg-transparent"
+                initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+                onClick={() => setReactionsOpen(false)} />
+              <motion.div className="reaction-picker" role="menu" aria-label="Reacciones rápidas"
+                initial={{ opacity: 0, scale: 0.6, y: 16, rotate: 4 }}
+                animate={{ opacity: 1, scale: 1, y: 0, rotate: 0 }}
+                exit={{ opacity: 0, scale: 0.6, y: 16, rotate: 4 }}
+                transition={{ type: 'spring', stiffness: 420, damping: 24 }}>
+                {REACTIONS.map((e, i) => (
+                  <motion.button key={e} type="button" className="reaction-option"
+                    aria-label={`Reaccionar con ${e}`}
+                    initial={{ scale: 0, y: 14 }} animate={{ scale: 1, y: 0 }}
+                    transition={{ delay: i * 0.03, type: 'spring', stiffness: 500, damping: 20 }}
+                    onClick={() => void sendReaction(e)}>
+                    {e}
+                  </motion.button>
+                ))}
+              </motion.div>
+            </>
+          )}
+        </AnimatePresence>
+        <button type="button" className={`reaction-fab ${reactionsOpen ? 'open' : ''}`}
+          aria-label={reactionsOpen ? 'Cerrar reacciones' : 'Reaccionar con un emoji'}
+          aria-expanded={reactionsOpen}
+          onClick={() => setReactionsOpen((o) => !o)}>
+          {reactionsOpen ? '✕' : '😀'}
+        </button>
+      </div>
 
       {/* Chat */}
       <AnimatePresence>

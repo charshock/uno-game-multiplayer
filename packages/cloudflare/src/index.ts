@@ -261,6 +261,7 @@ export class RoomDurableObject implements DurableObject {
     }
     if (result.events?.length) this.pushToAll('game:events', result.events);
     if (result.chatMessage) this.pushToAll('chat:message', result.chatMessage);
+    if (result.reaction) this.pushToAll('room:reaction', result.reaction);
     if (result.kickedPlayerId) {
       for (const ws of this.socketsByPlayer().get(result.kickedPlayerId) ?? []) {
         this.send(ws, 'room:kicked', { error: 'El anfitrión te sacó de la sala' });
@@ -369,6 +370,9 @@ export class RoomDurableObject implements DurableObject {
         break;
       case 'chat:send':
         result = core.chat(playerId, payload);
+        break;
+      case 'reaction:send':
+        result = core.reaction(playerId, payload);
         break;
       case 'room:leave': {
         result = core.leave(playerId);

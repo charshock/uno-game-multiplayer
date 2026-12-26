@@ -191,10 +191,15 @@ describe('host:kick en plena partida', () => {
     expect(room.state.game!.players).toHaveLength(2);
   });
 
-  it('en partida solo se expulsa a quien está desconectado', () => {
+  it('en partida también se puede sacar a un jugador conectado', () => {
+    // Regla nueva (v4): el anfitrión puede sacar a cualquiera en plena
+    // partida; la confirmación la pide la interfaz.
     const { room, ana, beto } = startedRoom();
     const kick = room.kick(ana.id, beto.id);
-    expect(kick).toMatchObject({ ok: false });
+    expect(kick.ok).toBe(true);
+    expect(room.state.game!.players).toHaveLength(2);
+    expect(turnPlayerId(room)).not.toBe(beto.id);
+    expect(room.state.turnDeadlineAt).not.toBeNull();
   });
 
   it('con 2 jugadores, si se va el del turno la partida termina', () => {

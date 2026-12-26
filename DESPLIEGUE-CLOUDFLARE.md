@@ -8,12 +8,15 @@ juega y despierta con el siguiente mensaje, sin perder la partida.
 
 ## Requisitos
 
-- Node 22 o más nuevo en tu PC.
+- Node **22.19 o más nuevo** en tu PC (recomendado: el 24 LTS actual).
+  Ojo: un Node 22 viejo (22.0–22.18) no alcanza, Wrangler lo rechaza.
+  Revisa el tuyo con `node -v`.
 - Tu cuenta de Cloudflare (la gratuita sirve).
 
 ## Desplegar (3 comandos)
 
-Desde la carpeta del proyecto (donde está este archivo):
+Descomprime el ZIP y entra a la carpeta `app` que trae adentro.
+Desde esa carpeta (donde está este archivo y el `package.json`):
 
 ```bash
 npm install

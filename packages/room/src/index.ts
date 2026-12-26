@@ -31,6 +31,18 @@ export interface RoomPlayerState {
   disconnectedAt: number | null;
 }
 
+export interface ReactionMessage {
+  id: string;
+  playerId: string;
+  name: string;
+  avatar: string;
+  emoji: string;
+  at: number;
+}
+
+/** Reacciones rápidas permitidas (botón flotante 😀 de la mesa). */
+export const REACTION_EMOJIS = ['😂', '😱', '😡', '👏', '🔥', '💀', '🤥', '🎉'] as const;
+
 export interface ChatMessage {
   id: string;
   playerId: string;
@@ -76,6 +88,7 @@ export type RoomResult =
       ack?: Record<string, unknown>;
       events?: GameEvent[];
       chatMessage?: ChatMessage;
+      reaction?: ReactionMessage;
       kickedPlayerId?: string;
       broadcast: boolean;
       deleted?: boolean;
@@ -133,7 +146,7 @@ export class RoomCore {
 
   // Rate limits por jugador: en memoria, no se persisten (al reiniciar el
   // proceso/DO se reinician, igual que antes por socket).
-  private rate = new Map<string, { chat: number[]; action: number[] }>();
+  private rate = new Map<string, { chat: number[]; action: number[]; reaction: number[] }>();
 
   constructor(state: RoomState) {
     this.state = state;
@@ -355,6 +368,7 @@ export class RoomCore {
         lastRoundPoints: game.lastRoundPoints,
         roundNumber: game.roundNumber,
         drawPileCount: game.drawPile.length,
+        discardPileCount: game.discardPile.length,
         // También dentro de la vista de juego (el cliente la lee de aquí);
         // la raíz de la vista la trae siempre, haya o no partida.
         turnDeadlineAt: room.turnDeadlineAt,
@@ -536,6 +550,10 @@ export class RoomCore {
       return { ok: false, error: 'Solo el anfitrión vuelve al lobby' };
     }
     room.game = null;
+    // Lobby nuevo, borrón y cuenta nueva: quien fue sacado de la ronda
+    // anterior puede volver a entrar como jugador nuevo si el anfitrión
+    // lo deja (y lo puede volver a sacar desde el lobby).
+    room.kickedTokens = [];
     this.syncStatus();
     this.resetTurnTimer();
     this.touch();
@@ -595,24 +613,33 @@ export class RoomCore {
     return { playerId, events: result.events };
   }
 
+  /**
+   * Sacar a un jugador: en el lobby o en plena partida, desconectado o
+   * conectado (la confirmación la pide la interfaz). En partida sus
+   * cartas regresan al mazo rebarajadas y el turno avanza si era el
+   * suyo, para que un desconectado no trabe el juego. Su token queda
+   * bloqueado: no puede volver a esta partida; en el lobby de la
+   * siguiente ronda (backToLobby) el bloqueo se levanta y el anfitrión
+   * decide si lo deja entrar de nuevo como jugador nuevo.
+   */
   kick(playerId: string, targetId: unknown): RoomResult {
     const room = this.state;
     if (this.effectiveHostId() !== playerId) {
-      return { ok: false, error: 'Solo el anfitrión puede expulsar' };
+      return { ok: false, error: 'Solo el anfitrión puede sacar jugadores' };
     }
     const target =
       typeof targetId === 'string' ? room.players.find((p) => p.id === targetId) : undefined;
     if (!target) return { ok: false, error: 'Jugador no encontrado' };
     if (target.id === playerId) {
-      return { ok: false, error: 'No te puedes expulsar a ti mismo' };
+      return { ok: false, error: 'No te puedes sacar a ti mismo' };
     }
     if (target.id === room.ownerHostId) {
       // El interino no puede quitarle la sala a su dueño ausente.
-      return { ok: false, error: 'No puedes expulsar al anfitrión de la sala' };
+      return { ok: false, error: 'No puedes sacar al anfitrión de la sala' };
     }
-    if (room.status !== 'lobby' && target.connected) {
-      return { ok: false, error: 'En partida solo se expulsa a quien está desconectado' };
-    }
+    const host = room.players.find((p) => p.id === playerId);
+    const cardsInHand =
+      room.game?.players.find((gp) => gp.id === target.id)?.hand.length ?? 0;
     room.players = room.players.filter((p) => p.id !== target.id);
     room.order = room.order.filter((id) => id !== target.id);
     if (!room.kickedTokens.includes(target.token)) room.kickedTokens.push(target.token);
@@ -625,6 +652,19 @@ export class RoomCore {
         events = result.events;
       }
     }
+    // Aviso en el chat de la sala para que todos sepan qué pasó.
+    const message: ChatMessage = {
+      id: globalThis.crypto.randomUUID(),
+      playerId: 'system',
+      name: 'La mesa',
+      avatar: '🚪',
+      text: room.game
+        ? `🚪 ${host?.name ?? 'El anfitrión'} sacó a ${target.name} de la partida: sus ${cardsInHand} carta${cardsInHand === 1 ? '' : 's'} volvieron al mazo 🃏`
+        : `🚪 ${host?.name ?? 'El anfitrión'} sacó a ${target.name} de la sala`,
+      at: Date.now(),
+    };
+    room.chat.push(message);
+    if (room.chat.length > 200) room.chat.splice(0, room.chat.length - 200);
     this.syncStatus();
     // La expulsión puede mover el turno (si el expulsado era quien
     // jugaba): el timer se reinicia para el nuevo jugador.
@@ -636,7 +676,40 @@ export class RoomCore {
       broadcast: true,
       ack: { ok: true },
       events,
+      chatMessage: message,
       kickedPlayerId: target.id,
+    };
+  }
+
+  /**
+   * Reacción rápida 😀: vuela sobre el avatar de quien la manda, no va
+   * al historial del chat. Solo emojis de la lista y con rate-limit
+   * suave para que no se haga spam.
+   */
+  reaction(playerId: string, payload: unknown): RoomResult {
+    const room = this.state;
+    const me = room.players.find((p) => p.id === playerId);
+    if (!me) return { ok: false, error: 'No estás en una sala' };
+    const emoji = isRecord(payload) ? payload.emoji : undefined;
+    if (typeof emoji !== 'string' || !(REACTION_EMOJIS as readonly string[]).includes(emoji)) {
+      return { ok: false, error: 'Reacción no válida' };
+    }
+    if (!this.rateOk(playerId, 'reaction', 6, 5000)) {
+      return { ok: false, error: 'Vas muy rápido con las reacciones 😅' };
+    }
+    this.touch();
+    return {
+      ok: true,
+      broadcast: false,
+      ack: { ok: true },
+      reaction: {
+        id: globalThis.crypto.randomUUID(),
+        playerId,
+        name: me.name,
+        avatar: me.avatar,
+        emoji,
+        at: Date.now(),
+      },
     };
   }
 
@@ -760,13 +833,13 @@ export class RoomCore {
 
   private rateOk(
     playerId: string,
-    bucket: 'chat' | 'action',
+    bucket: 'chat' | 'action' | 'reaction',
     limit: number,
     windowMs: number,
   ): boolean {
     let entry = this.rate.get(playerId);
     if (!entry) {
-      entry = { chat: [], action: [] };
+      entry = { chat: [], action: [], reaction: [] };
       this.rate.set(playerId, entry);
     }
     const stamps = entry[bucket];
