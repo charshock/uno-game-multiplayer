@@ -76,6 +76,8 @@ export interface GameView {
   lastRoundPoints: number;
   roundNumber: number;
   drawPileCount: number;
+  /** Epoch ms del vencimiento del turno actual; null si no hay partida en curso. */
+  turnDeadlineAt: number | null;
   /** Pack velocidad: cartas extra que aún debe bajar quien está en cadena. */
   speedRemaining: number;
   /** Modo mentiroso: carta boca abajo que aún se puede retar con ¡Mentira! */
@@ -128,6 +130,7 @@ export type GameEventMsg =
   | { type: 'playerRemoved'; playerId: string }
   | { type: 'roundEnded'; winnerId: string; points: number }
   | { type: 'turnChanged'; playerId: string }
+  | { type: 'turnTimeout'; playerId: string }
   // Modo mentiroso
   | { type: 'liarPlayed'; playerId: string; announced: Announcement }
   | { type: 'liarRevealed'; playerId: string; challengerId: string; card: Card; lied: boolean }

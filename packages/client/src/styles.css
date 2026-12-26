@@ -593,3 +593,54 @@ body {
   box-shadow: 0 24px 60px rgba(108,43,217,.65);
   animation: bannerZoom .55s cubic-bezier(.34,1.8,.64,1) both;
 }
+
+/* Indicador de sentido de juego (junto a la pila de descarte). */
+.direction-indicator {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 44px; height: 44px; border-radius: 999px;
+  background: rgba(255,255,255,.14); border: 2px solid rgba(255,255,255,.4);
+  box-shadow: 0 6px 16px rgba(0,0,0,.45);
+}
+.direction-arrow { font-size: 1.4rem; font-weight: 900; display: inline-block; }
+.direction-arrow.cw { animation: spinCw 1.5s linear infinite; }
+.direction-arrow.ccw { animation: spinCcw 1.5s linear infinite; }
+@keyframes spinCw { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+@keyframes spinCcw { from { transform: rotate(0deg); } to { transform: rotate(-360deg); } }
+
+/* Temporizador de turno (cuenta regresiva del turno actual). */
+.turn-timer {
+  display: inline-flex; align-items: center; gap: 6px;
+  background: rgba(255,255,255,.12); border: 1.5px solid rgba(255,255,255,.35);
+  border-radius: 999px; padding: 6px 14px; font-weight: 900; font-size: 1.1rem;
+  box-shadow: 0 8px 20px rgba(0,0,0,.45);
+}
+.turn-timer-own { background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.25); }
+.turn-timer-warn { animation: turnWarn 1s ease-in-out infinite alternate; }
+.turn-timer-icon { font-size: 1.2rem; }
+.turn-timer-value { font-size: 1.25rem; letter-spacing: .02em; }
+.turn-timer-warn-text { font-size: .75rem; font-weight: 800; color: #ffd32a; text-shadow: 0 1px 3px rgba(0,0,0,.7); }
+@keyframes turnWarn {
+  from { box-shadow: 0 0 0 0 rgba(255,71,87,.4), 0 8px 20px rgba(0,0,0,.45); }
+  to { box-shadow: 0 0 0 10px rgba(255,71,87,.35), 0 8px 20px rgba(0,0,0,.45); }
+}
+
+/* Mano del jugador en escritorio: solapamiento adaptable y scroll horizontal. */
+.hand-container { scroll-snap-type: x mandatory; }
+.hand-snap { scroll-snap-align: center; }
+.hand-scroll {
+  position: absolute; top: 50%; transform: translateY(-50%);
+  width: 40px; height: 40px; border-radius: 999px;
+  border: 2px solid rgba(255,255,255,.45); background: rgba(0,0,0,.55);
+  color: #fff; font-weight: 900; font-size: 1.4rem;
+  display: grid; place-items: center; cursor: pointer;
+  z-index: 10; box-shadow: 0 6px 16px rgba(0,0,0,.5);
+}
+.hand-scroll:hover:not(:disabled) { background: rgba(255,255,255,.15); transform: translateY(-50%) scale(1.08); }
+.hand-scroll:active:not(:disabled) { transform: translateY(-50%) scale(.94); }
+.hand-scroll-left { left: 4px; }
+.hand-scroll-right { right: 4px; }
+.hand-scroll-hint { animation: hintPulse 2s ease-in-out infinite alternate; }
+@keyframes hintPulse {
+  from { opacity: .6; }
+  to { opacity: 1; }
+}

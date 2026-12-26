@@ -226,6 +226,18 @@ function defaultAnnouncement(game: GameView): Announcement {
   return { color: game.currentColor, kind: 'number', value: 5 };
 }
 
+/** Indicador claro del sentido de juego, junto a la pila de descarte. */
+function DirectionArrow({ direction }: { direction: 1 | -1 }) {
+  const clockwise = direction === 1;
+  return (
+    <div className="direction-indicator" aria-label={clockwise ? 'Sentido del juego: a la derecha' : 'Sentido del juego: a la izquierda'}>
+      <span className={`direction-arrow ${clockwise ? 'cw' : 'ccw'}`} aria-hidden>
+        {clockwise ? '↻' : '↺'}
+      </span>
+    </div>
+  );
+}
+
 /** Medidor de peligro Sin piedad: verde tranquilo, amarillo ojo, rojo a morir. */
 function DangerMeter({ count }: { count: number }) {
   const pct = Math.min(100, (count / 25) * 100);
@@ -403,6 +415,10 @@ export default function App() {
   const [passBanner, setPassBanner] = useState<string | null>(null);
   const [flashKey, setFlashKey] = useState(0);
   const [savedSession, setSavedSession] = useState<Session | null>(() => latestSession());
+  const [turnTick, setTurnTick] = useState(0);
+  const turnTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const handRef = useRef<HTMLDivElement>(null);
+  const [handScroll, setHandScroll] = useState({ canLeft: false, canRight: false });
   const chatEndRef = useRef<HTMLDivElement>(null);
   const playSound = useSounds(soundOn);
   const viewRef = useRef<RoomView | null>(null);
@@ -463,8 +479,15 @@ export default function App() {
           toast(`⇄ ¡${playerName(ev.playerId)} intercambió manos con ${playerName(ev.targetId)}!`);
         }
         if (ev.type === 'skipped') toast(`⊘ ${playerName(ev.playerId)} pierde su turno`);
-        if (ev.type === 'directionChanged') toast('↺ ¡Cambia la dirección!');
+        if (ev.type === 'directionChanged') {
+          toast('↺ ¡Cambia la dirección!');
+          void setTurnTick((t) => t + 1);
+        }
         if (ev.type === 'reshuffled') toast('🔀 Se acabó el mazo: rebarajando el descarte');
+        if (ev.type === 'turnTimeout') {
+          playSoundRef.current('penalty');
+          toast(`⏱️ Se pasó de tiempo: ${playerName(ev.playerId)} robó 1 carta`);
+        }
         if (ev.type === 'roundEnded') playSoundRef.current('win');
         // Modo mentiroso 🤫
         if (ev.type === 'liarPlayed') {
@@ -763,6 +786,27 @@ export default function App() {
   const me = view?.players.find((p) => p.id === view.youId);
   const isHost = view?.hostId === view?.youId;
   const game = view?.game;
+  /** Reinicia el reloj del turno cada vez que el servidor manda una nueva fecha límite (nuevo turno o acción del jugador). */
+  useEffect(() => {
+    const deadline = game?.turnDeadlineAt ?? null;
+    const remaining = deadline ? Math.max(0, Math.ceil((deadline - Date.now()) / 1000)) : 0;
+    if (deadline && remaining > 0) {
+      if (turnTimerRef.current === null) {
+        turnTimerRef.current = setInterval(() => setTurnTick((t) => t + 1), 1000);
+      }
+    } else {
+      if (turnTimerRef.current !== null) {
+        clearInterval(turnTimerRef.current);
+        turnTimerRef.current = null;
+      }
+    }
+    return () => {
+      if (turnTimerRef.current !== null) {
+        clearInterval(turnTimerRef.current);
+        turnTimerRef.current = null;
+      }
+    };
+  }, [game?.turnDeadlineAt]);
   const myTurn = game?.turnPlayerId === view?.youId && view?.status === 'playing';
   const opponents = useMemo(() => {
     if (!view) return [];
@@ -787,6 +831,28 @@ export default function App() {
   const canChallenge = view?.status === 'playing' && !!liarPending
     && liarPending.playerId !== view.youId && !me?.eliminated;
   const turnPlayerName = view?.players.find((p) => p.id === game?.turnPlayerId)?.name ?? '…';
+  const turnDeadlineAt = game?.turnDeadlineAt ?? null;
+  const turnRemaining = turnDeadlineAt ? Math.max(0, Math.ceil((turnDeadlineAt - Date.now()) / 1000)) : 0;
+  const turnIsWarning = turnRemaining > 0 && turnRemaining <= 7;
+
+  const scrollHand = useCallback((dir: -1 | 1) => {
+    const el = handRef.current;
+    if (!el) return;
+    el.scrollBy({ left: dir * 170, behavior: 'smooth' });
+  }, []);
+
+  const handleHandScroll = useCallback(() => {
+    const el = handRef.current;
+    if (!el) return;
+    setHandScroll({
+      canLeft: el.scrollLeft > 10,
+      canRight: el.scrollLeft < el.scrollWidth - el.clientWidth - 10,
+    });
+  }, []);
+
+  useEffect(() => {
+    handleHandScroll();
+  }, [game?.yourHand.length]);
 
   const confetti = useMemo(
     () => Array.from({ length: 70 }, (_, i) => ({
@@ -1143,6 +1209,7 @@ export default function App() {
                   </span>
                 )}
               </div>
+              <DirectionArrow direction={game.direction} />
             </div>
 
             <div className="min-h-12 flex flex-col items-center justify-center gap-2 pt-2">
@@ -1187,19 +1254,35 @@ export default function App() {
                 </p>
               )}
               {game.pendingDraw === 0 && speedRemaining === 0 && !liarPending && (
-                <p className="font-black text-lg drop-shadow text-center">
-                  {view.status === 'roundEnd'
-                    ? '🏁 Ronda terminada'
-                    : me?.eliminated
-                      ? '💀 Quedaste eliminado… a echar porras'
-                      : myTurn
-                        ? game.phase === 'awaitingDrawPlay'
-                          ? game.drawnCount > 1
-                            ? `🍽️ Comiste ${game.drawnCount} cartas: baja la última o quédatela`
-                            : '👆 Baja la que robaste o quédatela'
+                <>
+                  <p className="font-black text-lg drop-shadow text-center">
+                    {view.status === 'roundEnd'
+                      ? '🏁 Ronda terminada'
+                      : me?.eliminated
+                        ? '💀 Quedaste eliminado… a echar porras'
+                        : myTurn
+                          ? game.phase === 'awaitingDrawPlay'
+                            ? game.drawnCount > 1
+                              ? `🍽️ Comiste ${game.drawnCount} cartas: baja la última o quédatela`
+                              : '👆 Baja la que robaste o quédatela'
                           : '⭐ ¡Es tu turno!'
                         : `Turno de ${turnPlayerName}`}
-                </p>
+                  </p>
+                  {turnDeadlineAt && turnRemaining > 0 && (
+                    <div className={`turn-timer ${myTurn ? 'turn-timer-own' : ''} ${turnIsWarning ? 'turn-timer-warn' : ''}`} role="timer" aria-label={`Tiempo restante del turno: ${turnRemaining} segundos`}>
+                      <span className="turn-timer-icon">⏱️</span>
+                      <span className="turn-timer-value">{turnRemaining}s</span>
+                      {turnIsWarning && <span className="turn-timer-warn-text">¡Te queda poco tiempo!</span>}
+                    </div>
+                  )}
+                  {turnDeadlineAt && turnRemaining === 0 && view.status === 'playing' && !liarPending && (
+                    <div className="turn-timer turn-timer-own turn-timer-warn" role="timer" aria-label="Turno vencido">
+                      <span className="turn-timer-icon">⏱️</span>
+                      <span className="turn-timer-value">0s</span>
+                      <span className="turn-timer-warn-text">Se pasó el tiempo del turno</span>
+                    </div>
+                  )}
+                </>
               )}
             </div>
           </div>
@@ -1278,26 +1361,69 @@ export default function App() {
                 </span>
               )}
             </div>
-            <div className="flex overflow-x-auto no-scrollbar px-6 pt-7 pb-2 justify-start sm:justify-center">
-              <AnimatePresence initial={false}>
-                {game.yourHand.map((card, i) => {
-                  const playable = game.legalCardIds.includes(card.id) && view.status === 'playing';
-                  return (
-                    <motion.div key={card.id} layout
-                      initial={{ y: -60, opacity: 0, rotate: -12 }}
-                      animate={{ y: 0, opacity: 1, rotate: 0 }}
-                      exit={{ y: -90, opacity: 0, scale: 1.25, rotate: 10 }}
-                      transition={{ type: 'spring', stiffness: 380, damping: 24, delay: Math.min(i * 0.03, 0.3) }}
-                      className="flex-none"
-                      style={{ zIndex: playable ? 3 : 1 }}>
-                      <GameCard card={card}
-                        className={`hand-card ${playable ? 'playable' : myTurn ? 'dim' : ''}`}
-                        onClick={() => onCardTap(card)} />
-                    </motion.div>
-                  );
-                })}
-              </AnimatePresence>
-            </div>
+            {(() => {
+              const handCount = game.yourHand.length;
+              const cardW = 84;
+              const defaultGap = 58; // 84px carta − 26px solapamiento por defecto
+              const maxHandW = 720; // ancho objetivo para que quepa sin scroll
+              let gap = defaultGap;
+              if (handCount > 1) {
+                gap = Math.min(defaultGap, Math.max(14, (maxHandW - cardW) / (handCount - 1)));
+              }
+              const overlap = cardW - gap;
+              return (
+                <div className="relative px-6 pt-7 pb-4">
+                  <button
+                    className={`hand-scroll hand-scroll-left ${handScroll.canLeft ? '' : 'opacity-30 pointer-events-none'}`}
+                    onClick={() => scrollHand(-1)}
+                    disabled={!handScroll.canLeft}
+                    aria-label="Desplazar mano a la izquierda"
+                  >
+                    ◀
+                  </button>
+                  <div
+                    ref={handRef}
+                    className="hand-container overflow-x-auto no-scrollbar px-2 sm:px-4"
+                    onScroll={handleHandScroll}
+                  >
+                    <AnimatePresence initial={false}>
+                      {game.yourHand.map((card, i) => {
+                        const playable = game.legalCardIds.includes(card.id) && view.status === 'playing';
+                        return (
+                          <motion.div key={card.id} layout
+                            initial={{ y: -60, opacity: 0, rotate: -12 }}
+                            animate={{ y: 0, opacity: 1, rotate: 0 }}
+                            exit={{ y: -90, opacity: 0, scale: 1.25, rotate: 10 }}
+                            transition={{ type: 'spring', stiffness: 380, damping: 24, delay: Math.min(i * 0.03, 0.3) }}
+                            className={`flex-none hand-snap`}
+                            style={{
+                              zIndex: playable ? 3 : 1,
+                              marginLeft: i === 0 ? 0 : -overlap,
+                            }}
+                          >
+                            <GameCard card={card}
+                              className={`hand-card ${playable ? 'playable' : myTurn ? 'dim' : ''}`}
+                              onClick={() => onCardTap(card)} />
+                          </motion.div>
+                        );
+                      })}
+                    </AnimatePresence>
+                  </div>
+                  <button
+                    className={`hand-scroll hand-scroll-right ${handScroll.canRight ? '' : 'opacity-30 pointer-events-none'}`}
+                    onClick={() => scrollHand(1)}
+                    disabled={!handScroll.canRight}
+                    aria-label="Desplazar mano a la derecha"
+                  >
+                    ▶
+                  </button>
+                  <div className="flex justify-center gap-1 mt-2 text-xs font-bold text-white/60">
+                    {handScroll.canLeft && <span className="hand-scroll-hint">⟵ más cartas a la izquierda</span>}
+                    {handScroll.canRight && <span className="hand-scroll-hint">más cartas a la derecha ⟶</span>}
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </main>
       )}
