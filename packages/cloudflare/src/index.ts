@@ -102,7 +102,13 @@ export class RoomDurableObject implements DurableObject {
       const raw = await this.ctx.storage.get(STORAGE_KEY);
       this.core = raw ? RoomCore.fromJSON(raw) : null;
       this.loaded = true;
-      if (this.core) this.reconcileConnected();
+      if (this.core) {
+        this.reconcileConnected();
+        // El deadline del turno vive en el estado serializado (sobrevive
+        // hibernación); tras un despliegue o despertar, la alarma pendiente
+        // puede ser la vieja de expiración: se reagenda a la más cercana.
+        await this.ensureAlarm();
+      }
     }
     return this.core;
   }
@@ -139,8 +145,27 @@ export class RoomDurableObject implements DurableObject {
   private async persist(): Promise<void> {
     if (!this.core) return;
     await this.ctx.storage.put(STORAGE_KEY, this.core.toJSON());
-    // Alarma de expiración: TTL desde la última actividad.
-    await this.ctx.storage.setAlarm(this.core.state.lastActivity + ROOM_TTL_MS);
+    await this.ctx.storage.setAlarm(this.desiredAlarmAt());
+  }
+
+  /**
+   * Momento de la próxima alarma: la más cercana entre la expiración de la
+   * sala (TTL desde la última actividad) y el vencimiento del turno actual.
+   * El deadline del turno viaja en el estado serializado, así que la alarma
+   * sobrevive hibernación y reinicios del objeto.
+   */
+  private desiredAlarmAt(): number {
+    const state = this.core!.state;
+    const expiryAt = state.lastActivity + ROOM_TTL_MS;
+    const deadlineAt = state.turnDeadlineAt;
+    return deadlineAt !== null && deadlineAt < expiryAt ? deadlineAt : expiryAt;
+  }
+
+  /** Reagenda la alarma sólo si difiere de la pendiente (evita writes extra). */
+  private async ensureAlarm(): Promise<void> {
+    const current = await this.ctx.storage.getAlarm();
+    const desired = this.desiredAlarmAt();
+    if (current !== desired) await this.ctx.storage.setAlarm(desired);
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -384,14 +409,20 @@ export class RoomDurableObject implements DurableObject {
     }
   }
 
-  /** Expiración: borra la sala si pasó su TTL o quedó vacía. */
+  /**
+   * Alarma única de la sala: expiración (borra si pasó su TTL o quedó
+   * vacía) o vencimiento del turno (castigo: roba 1 carta y pasa el turno,
+   * con su evento turnTimeout). Se reagenda sola a la siguiente alarma
+   * cercana vía persist().
+   */
   async alarm(): Promise<void> {
     const core = await this.load();
     if (!core) {
       await this.ctx.storage.deleteAll();
       return;
     }
-    if (core.isExpired(Date.now()) || core.state.players.length === 0) {
+    const now = Date.now();
+    if (core.isExpired(now) || core.state.players.length === 0) {
       for (const ws of this.ctx.getWebSockets()) {
         try {
           ws.close(4410, 'sala expirada');
@@ -403,6 +434,16 @@ export class RoomDurableObject implements DurableObject {
       this.core = null;
       return;
     }
-    await this.ctx.storage.setAlarm(core.state.lastActivity + ROOM_TTL_MS);
+    // Vencimiento del turno: el evento turnTimeout viaja dentro de
+    // game:events junto con drewCards y turnChanged (mismo push que el
+    // resto de eventos del motor).
+    const timedOut = core.turnTimeout(now);
+    if (timedOut) {
+      this.pushToAll('game:events', timedOut.events);
+      this.broadcastViews();
+    }
+    // persist() guarda el estado y reagenda (deadline del nuevo turno o
+    // expiración de la sala).
+    await this.persist();
   }
 }

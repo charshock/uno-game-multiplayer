@@ -173,6 +173,21 @@ export function createAppServer(): AppServer {
   }, 5 * 60 * 1000);
   sweeper.unref();
 
+  // Timer de turnos: misma regla que la alarma del Durable Object (roba 1
+  // carta y pasa el turno al vencimiento). El intervalo es corto porque el
+  // turno dura TURN_DURATION_MS; el barrido de expiración sigue aparte.
+  const turnSweeper = setInterval(() => {
+    const now = Date.now();
+    for (const room of rooms.values()) {
+      const timedOut = room.turnTimeout(now);
+      if (timedOut) {
+        pushToRoom(room, 'game:events', timedOut.events);
+        broadcastViews(room);
+      }
+    }
+  }, 1000);
+  turnSweeper.unref();
+
   http.on('upgrade', (req, socket, head) => {
     const pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
     const match = /^\/ws\/([A-Za-z0-9]+)$/.exec(pathname);
@@ -359,6 +374,7 @@ export function createAppServer(): AppServer {
     close: () =>
       new Promise<void>((resolve) => {
         clearInterval(sweeper);
+        clearInterval(turnSweeper);
         for (const client of wss.clients) client.terminate();
         wss.close(() => {
           http.close(() => resolve());

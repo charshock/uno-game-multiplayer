@@ -14,7 +14,7 @@
     "build": "npm run build -w @una/engine && npm run build -w @una/room && npm run build -w @una/server && npm run build -w @una/client",
     "dev": "npm run build -w @una/engine && npm run build -w @una/room && concurrently -k \"npm run dev -w @una/server\" \"npm run dev -w @una/client\"",
     "start": "npm run start -w @una/server",
-    "test": "npm run test -w @una/engine && npm run test -w @una/server",
+    "test": "npm run build -w @una/engine && npm run build -w @una/room && npm run test -w @una/engine && npm run test -w @una/room && npm run test -w @una/server",
     "typecheck": "npm run build -w @una/engine && npm run typecheck -w @una/room && npm run build -w @una/room && npm run typecheck -w @una/server && npm run typecheck -w @una/client && npm run typecheck -w @una/cloudflare",
     "build:cf": "npm run build -w @una/engine && npm run build -w @una/room && npm run build -w @una/client",
     "dev:cf": "npm run build:cf && npm run dev -w @una/cloudflare",

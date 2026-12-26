@@ -8,6 +8,7 @@
 
 import {
   applyAction,
+  applyTurnTimeout,
   createGame,
   legalActions,
   removePlayer,
@@ -42,6 +43,14 @@ export interface ChatMessage {
 export interface RoomState {
   code: string;
   /**
+   * Epoch (ms) en que vence el turno actual; null si no hay partida en
+   * curso. Se reinicia en cada acción exitosa y en cada cambio de turno
+   * (inicio, revancha, expulsión con partida, vencimiento). Viaja en el
+   * estado serializado para sobrevivir hibernación del Durable Object:
+   * la alarma del DO se agenda a este deadline.
+   */
+  turnDeadlineAt: number | null;
+  /**
    * Anfitrión efectivo: el dueño si está conectado; si salió o se
    * desconectó, el primer jugador conectado queda de interino para que
    * la sala no se trabe. Al regresar el dueño, recupera el rol.
@@ -75,6 +84,8 @@ export type RoomResult =
 
 export const MAX_PLAYERS = 10;
 export const ROOM_TTL_MS = 2 * 60 * 60 * 1000;
+/** Duración del turno: al vencer, su dueño roba 1 carta y pasa el turno. */
+export const TURN_DURATION_MS = 20_000;
 
 // Sin nadie conectado la sala expira antes (30 min) que el TTL total (2 h).
 const EMPTY_ROOM_TTL_MS = 30 * 60 * 1000;
@@ -141,6 +152,7 @@ export class RoomCore {
       status: 'lobby',
       game: null,
       chat: [],
+      turnDeadlineAt: null,
       lastActivity: Date.now(),
       initialized: true,
     });
@@ -234,6 +246,16 @@ export class RoomCore {
       ? raw.kickedTokens.filter((t): t is string => typeof t === 'string')
       : [];
 
+    // Salas persistidas por versiones anteriores no traen el deadline del
+    // turno: si la partida sigue en curso, se le da uno nuevo al cargar
+    // (el timer arranca limpio tras un despliegue); si no, queda null.
+    let turnDeadlineAt: number | null = null;
+    if (typeof raw.turnDeadlineAt === 'number' && Number.isFinite(raw.turnDeadlineAt)) {
+      turnDeadlineAt = raw.turnDeadlineAt;
+    } else if (raw.status === 'playing') {
+      turnDeadlineAt = Date.now() + TURN_DURATION_MS;
+    }
+
     const core = new RoomCore({
       code: raw.code,
       hostId: ownerHostId,
@@ -245,6 +267,7 @@ export class RoomCore {
       status: raw.status,
       game: raw.game === null ? null : structuredClone(raw.game as unknown as GameState),
       chat,
+      turnDeadlineAt,
       lastActivity: raw.lastActivity,
       initialized: raw.initialized,
     });
@@ -339,6 +362,8 @@ export class RoomCore {
       gameName,
       code: room.code,
       status: room.status,
+      // Epoch (ms) en que vence el turno actual; null sin partida en curso.
+      turnDeadlineAt: room.turnDeadlineAt,
       hostId,
       ownerHostId: room.ownerHostId,
       youId: playerId,
@@ -475,6 +500,7 @@ export class RoomCore {
     if (ids.length < 2) return { ok: false, error: 'Se necesitan al menos 2 jugadores' };
     room.game = createGame(ids, randomSeed(), room.config);
     this.syncStatus();
+    this.resetTurnTimer();
     this.touch();
     return { ok: true, broadcast: true, ack: { ok: true } };
   }
@@ -496,6 +522,7 @@ export class RoomCore {
       room.game.roundNumber + 1,
     );
     this.syncStatus();
+    this.resetTurnTimer();
     this.touch();
     return { ok: true, broadcast: true, ack: { ok: true } };
   }
@@ -507,6 +534,7 @@ export class RoomCore {
     }
     room.game = null;
     this.syncStatus();
+    this.resetTurnTimer();
     this.touch();
     return { ok: true, broadcast: true, ack: { ok: true } };
   }
@@ -526,8 +554,42 @@ export class RoomCore {
     if ('error' in result) return { ok: false, error: result.error };
     room.game = result.state;
     this.syncStatus();
+    // Cada acción exitosa reinicia el timer del turno (decisión de producto).
+    this.resetTurnTimer();
     this.touch();
     return { ok: true, broadcast: true, ack: { ok: true }, events: result.events };
+  }
+
+  /**
+   * Vencimiento del turno (timer): si el deadline actual ya pasó, aplica el
+   * castigo (roba 1 carta) y avanza el turno. Lo llaman la alarma del
+   * Durable Object (producción) y el barrido del servidor Node (local).
+   * Devuelve el jugador vencido y sus eventos, o null si no hay ningún
+   * turno activo que vencer (no hay partida, no jugamos, o el deadline
+   * sigue vigente).
+   */
+  turnTimeout(now: number): { playerId: string; events: GameEvent[] } | null {
+    const room = this.state;
+    if (!room.game || room.status !== 'playing') return null;
+    if (room.turnDeadlineAt === null || room.turnDeadlineAt > now) return null;
+    const playerId = room.game.players[room.game.turnIndex]?.id ?? null;
+    if (!playerId) {
+      room.turnDeadlineAt = null;
+      return null;
+    }
+    const result = applyTurnTimeout(room.game, playerId);
+    if ('error' in result) {
+      // Estado inesperado del motor: mejor quedarse sin timer que reventar
+      // en bucle de alarmas. La próxima acción reactiva el deadline.
+      room.turnDeadlineAt = null;
+      this.touch();
+      return null;
+    }
+    room.game = result.state;
+    this.syncStatus();
+    this.resetTurnTimer();
+    this.touch();
+    return { playerId, events: result.events };
   }
 
   kick(playerId: string, targetId: unknown): RoomResult {
@@ -561,6 +623,9 @@ export class RoomCore {
       }
     }
     this.syncStatus();
+    // La expulsión puede mover el turno (si el expulsado era quien
+    // jugaba): el timer se reinicia para el nuevo jugador.
+    this.resetTurnTimer();
     this.syncHost();
     this.touch();
     return {
@@ -658,6 +723,18 @@ export class RoomCore {
     const room = this.state;
     if (!room.game) room.status = 'lobby';
     else room.status = room.game.phase === 'roundEnd' ? 'roundEnd' : 'playing';
+  }
+
+  /**
+   * Reinicia el deadline del turno actual: TURN_DURATION_MS desde ahora si
+   * hay partida en curso, null en cualquier otro caso (lobby, fin de ronda,
+   * sin partida). Se llama al iniciar/revanchar, en cada acción exitosa, en
+   * cada expulsión con partida y tras aplicar un vencimiento.
+   */
+  private resetTurnTimer(): void {
+    const room = this.state;
+    room.turnDeadlineAt =
+      room.game && room.status === 'playing' ? Date.now() + TURN_DURATION_MS : null;
   }
 
   private touch(): void {

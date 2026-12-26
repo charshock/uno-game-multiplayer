@@ -9,6 +9,8 @@ export interface RoomView {
   gameName: string;
   code: string;
   status: 'lobby' | 'playing' | 'roundEnd';
+  /** Epoch (ms) en que vence el turno actual; null sin partida en curso. */
+  turnDeadlineAt: number | null;
   hostId: string | null;
   ownerHostId: string | null;
   youId: string;

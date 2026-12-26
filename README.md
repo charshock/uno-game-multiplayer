@@ -128,7 +128,12 @@ Ningún secreto en el repo.
   acumulado. Reversa con 2 jugadores actúa como Salta.
 - Terminar con +2/+4: el siguiente roba el castigo y luego puntos
   (número su valor, acción 20, comodín 50). Marcador acumulado y revancha.
-- Sin bots y sin límite de turno. **Salir al menú (botón 🏠 Menú),
+- **Temporizador de turno (20 s)**: si tu turno vence sin que hagas nada,
+  robas 1 carta (castigo) y el turno pasa automáticamente. El timer se
+  reinicia con cada acción y cada cambio de turno; la vista expone
+  `turnDeadlineAt` (epoch ms) y el servidor emite el evento
+  `turnTimeout` dentro de `game:events`. Sin bots.
+- **Salir al menú (botón 🏠 Menú),
   cerrar la pestaña o desconectarse no pierde el asiento**: se regresa
   con el mismo link/código y se recupera el lugar y la mano, en lobby
   y en partida. Si quien sale es el anfitrión, otro jugador conectado

@@ -191,6 +191,8 @@ export type GameEvent =
   | { type: 'playerRemoved'; playerId: string }
   | { type: 'roundEnded'; winnerId: string; points: number }
   | { type: 'turnChanged'; playerId: string }
+  /** El turno venció sin acción: castigo de robar 1 carta y pasa el turno. */
+  | { type: 'turnTimeout'; playerId: string }
   // Modo mentiroso: liarPlayed lleva SOLO el anuncio, nunca la carta real.
   | { type: 'liarPlayed'; playerId: string; announced: AnnouncedCard }
   | { type: 'liarRevealed'; playerId: string; challengerId: string; card: Card; lied: boolean }
@@ -1456,4 +1458,64 @@ export function setConnected(state: GameState, playerId: string, connected: bool
   const p = next.players.find((x) => x.id === playerId);
   if (p) p.connected = connected;
   return next;
+}
+
+// ---------- Vencimiento del turno (timer de la sala) ----------
+
+/**
+ * El jugador con el turno dejó vencer su tiempo: castigo de robar 1 carta
+ * (si el mazo se agota, se baraja el descarte como en cualquier robo) y el
+ * turno pasa al siguiente sin que el jugador elija nada. El castigo
+ * pendiente (pendingDraw) NO se resuelve aquí: le sigue tocando al
+ * siguiente jugador. Con 2 jugadores (o turno de uno solo) el mismo
+ * comportamiento: roba 1 y le pasa al otro.
+ *
+ * La ventana de reto del modo mentiroso se cierra igual que con una acción
+ * de turno normal: si vence el de alguien distinto al mentiroso, su farol
+ * queda aceptado y la carta sigue oculta; si vence el del propio
+ * mentiroso, la ventana queda abierta (como si hubiera robado o pasado). Y
+ * si el mentiroso ya había ganado (bajó su última carta sin castigo), la
+ * ronda termina con su victoria: el vencimiento no se aplica, como
+ * cualquier otra acción de turno.
+ */
+export function applyTurnTimeout(input: GameState, playerId: string): ApplyResult {
+  const oldLiar = input.liarPending ?? null;
+  if (oldLiar && input.pendingWinnerId === oldLiar.playerId && (input.pendingDraw ?? 0) === 0) {
+    const state = clone(input);
+    ensureDefaults(state);
+    const events: GameEvent[] = [];
+    state.liarPending = null;
+    acceptLiar(state, oldLiar, events);
+    endRound(state, oldLiar.playerId, events);
+    return { state, events };
+  }
+  const state = clone(input);
+  ensureDefaults(state);
+  const events: GameEvent[] = [];
+  const player = state.players.find((p) => p.id === playerId);
+  if (!player) return { error: 'Jugador no encontrado' };
+  if (player.eliminated) return { error: 'Estás eliminado de esta ronda' };
+  if (state.phase === 'roundEnd') return { error: 'La ronda ya terminó' };
+  if (state.players[state.turnIndex]?.id !== playerId) return { error: 'No es su turno' };
+  closeUnoWindowIfTurnAction(state, playerId);
+  // Castigo: roba exactamente 1 carta, jugable o no.
+  const n = drawCards(state, player, 1, events);
+  events.push({ type: 'drewCards', playerId, count: n, penalty: true });
+  const eliminated = maybeEliminate(state, player, events);
+  if (eliminated && maybeLastStanding(state, events)) return { state, events };
+  // La cadena speed del vencido se cancela y el turno pasa al siguiente.
+  state.speedRemaining = 0;
+  state.drawnCardId = null;
+  state.drawnCount = 0;
+  state.turnIndex = advanceIndex(state, state.turnIndex, 1);
+  events.push({ type: 'turnTimeout', playerId });
+  events.push({ type: 'turnChanged', playerId: state.players[state.turnIndex].id });
+  if (oldLiar && playerId !== oldLiar.playerId && state.liarPending?.playerId === oldLiar.playerId) {
+    // Vence el turno de otro: la ventana de reto cierra y el anuncio vale.
+    state.liarPending = null;
+    acceptLiar(state, oldLiar, events);
+    // La carta boca abajo sigue arriba, oculta: se coincide contra el anuncio.
+    state.faceDownTop = { ...oldLiar.announced };
+  }
+  return { state, events };
 }
